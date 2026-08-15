@@ -1,14 +1,26 @@
-// components/BoardComponent.ts
 import { BoardModel } from "../../models/board.model.js";
 import { EmojisModel } from "../../models/emojis.model.js";
-import { TileTypes } from "../../models/tile.model.js";
+import type { PointModel } from "../../models/point.model.js";
+import { TileModel, TileTypes } from "../../models/tile.model.js";
+import type { GameState } from "../../models/game-state.model.js";
+import { GameComponent } from "../GameComponent.js";
 import { enableDragScroll } from "./Board.drag-scroll.js";
 
+export type TileClickPayload = {
+  kind: "tile";
+  tile: TileModel;
+};
 
-export class BoardComponent extends HTMLElement {
+const TILE_SIZE = 38;
+const CASTLE_GROUP_ID = "Player_1_Castle";
+
+export class BoardComponent extends GameComponent {
   private board: BoardModel;
-  private selectedStartTile: { x: number; y: number } | null = null;
-  private pathElement: HTMLElement | null = null;
+  private arrowOverlay: HTMLElement | null = null;
+  private selectionElement: HTMLElement | null = null;
+  private pathHighlightTiles: HTMLElement[] = [];
+  private pathInfoElement: HTMLElement | null = null;
+  private hitboxOverlay: HTMLElement | null = null;
 
   constructor() {
     super();
@@ -16,30 +28,155 @@ export class BoardComponent extends HTMLElement {
     this.initializeBoard();
   }
 
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.render();
+
+    this.pathInfoElement = this.querySelector("#path-info") as HTMLElement | null;
+
+    const wrapper = this.querySelector("#board-wrapper") as HTMLElement | null;
+    if (wrapper) {
+      enableDragScroll(wrapper);
+    }
+
+    this.updateGameState(this.controller.getState());
+  }
+
+  handleTileSelection(tile: TileModel): void {
+    this.clearTileSelection();
+    const element = this.findTileElement(tile.x, tile.y);
+    if (!element) return;
+
+    element.style.outline = "2px solid #ffd700";
+    element.style.outlineOffset = "-2px";
+    this.selectionElement = element;
+  }
+
+  announcePathStart(tile: TileModel): void {
+    this.updatePathInfo(`Inicio (${tile.x}, ${tile.y}) → selecciona destino`);
+  }
+
+  showNoPath(start: PointModel, goal: PointModel): void {
+    this.updatePathInfo(`Sin camino desde (${start.x}, ${start.y}) a (${goal.x}, ${goal.y}).`);
+  }
+
+  clearTileSelection(): void {
+    if (this.selectionElement) {
+      this.selectionElement.style.outline = "";
+      this.selectionElement.style.outlineOffset = "";
+      this.selectionElement = null;
+    }
+  }
+
+  calculatePath(start: PointModel, goal: PointModel): PointModel[] | null {
+    const matrix = this.board.getTransitableMatrix();
+    return this.board.aStar(matrix, start, goal);
+  }
+
+  renderPath(path: PointModel[]): void {
+    const container = this.querySelector("#board-container") as HTMLElement | null;
+    if (!container) return;
+
+    this.clearPath();
+
+    const overlay = document.createElement("div");
+    overlay.id = "arrows-overlay";
+    overlay.style.position = "absolute";
+    overlay.style.top = "0";
+    overlay.style.left = "0";
+    overlay.style.width = "100%";
+    overlay.style.height = "100%";
+    overlay.style.pointerEvents = "none";
+    overlay.style.zIndex = "10";
+
+    for (let i = 1; i < path.length; i++) {
+      const prevPoint = path[i - 1];
+      const currentPoint = path[i];
+
+      const arrowTile = document.createElement("div");
+      arrowTile.style.position = "absolute";
+      arrowTile.style.width = `${TILE_SIZE}px`;
+      arrowTile.style.height = `${TILE_SIZE}px`;
+      arrowTile.style.left = `${prevPoint.x * TILE_SIZE}px`;
+      arrowTile.style.top = `${prevPoint.y * TILE_SIZE}px`;
+      arrowTile.style.display = "flex";
+      arrowTile.style.alignItems = "center";
+      arrowTile.style.justifyContent = "center";
+      arrowTile.style.fontSize = "24px";
+      arrowTile.style.color = "rgba(0, 0, 255, 0.7)";
+      arrowTile.style.fontFamily = "Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif";
+      arrowTile.textContent = this.resolveDirection(prevPoint, currentPoint);
+
+      overlay.appendChild(arrowTile);
+    }
+
+    container.appendChild(overlay);
+    this.arrowOverlay = overlay;
+    this.highlightPathTiles(path);
+    this.updatePathInfo(`Camino de ${Math.max(path.length - 1, 0)} pasos`);
+  }
+
+  clearPath(): void {
+    if (this.arrowOverlay) {
+      this.arrowOverlay.remove();
+      this.arrowOverlay = null;
+    }
+
+    if (this.pathHighlightTiles.length > 0) {
+      for (const tile of this.pathHighlightTiles) {
+        tile.classList.remove("tile--path");
+      }
+      this.pathHighlightTiles = [];
+    }
+  }
+
+  updateGameState(state: GameState): void {
+    const stateElement = this.querySelector("#game-state") as HTMLElement | null;
+    if (stateElement) {
+      stateElement.textContent = state;
+    }
+  }
+
+  protected createClickPayload(event: Event): TileClickPayload | undefined {
+    const target = event.target as HTMLElement | null;
+    if (!target) return undefined;
+
+    const tileElement = target.closest("[data-tile-x]") as HTMLElement | null;
+    if (!tileElement) return undefined;
+
+    const x = Number(tileElement.dataset.tileX);
+    const y = Number(tileElement.dataset.tileY);
+
+    const tile = this.board.get(x, y);
+    if (!tile) return undefined;
+
+    return { kind: "tile", tile };
+  }
+
   private initializeBoard(): void {
-    // Configuración inicial del tablero similar a tu código
     this.board.get(0, 0)!.emoji = "🌲";
     this.board.get(1, 0)!.emoji = "🌲";
 
     const castleStartX = 5;
     const castleStartY = 5;
-    const castleSize = 5;
+    const castleSize = 4;
     const castleEmoji = "🏰";
-    const castleGroupId = "Player_1_Castle";
 
     for (let y = castleStartY; y < castleStartY + castleSize; y++) {
       for (let x = castleStartX; x < castleStartX + castleSize; x++) {
         const tile = this.board.get(x, y);
         if (tile) {
           tile.emoji = castleEmoji;
-          tile.groupId = castleGroupId;
+          tile.groupId = CASTLE_GROUP_ID;
         }
       }
     }
 
     const waterTiles: [number, number][] = [
-      [10, 10], [10, 11],
-      [11, 10], [11, 11]
+      [10, 10],
+      [10, 11],
+      [11, 10],
+      [11, 11],
     ];
     for (const [x, y] of waterTiles) {
       const t = this.board.get(x, y)!;
@@ -47,51 +184,93 @@ export class BoardComponent extends HTMLElement {
     }
   }
 
-  connectedCallback() {
-    this.render();
-    const wrapper = this.querySelector("#board-wrapper") as HTMLElement;
-    if (wrapper) enableDragScroll(wrapper);
-  }
-
-
   private render(): void {
     this.innerHTML = `
-  <div id="board-wrapper" style="
-      width:100%;
-      height:100%;
-      overflow:auto;
-      position:relative;
-
-      /* Scroll verde */
-      scrollbar-width: thin;
-      scrollbar-color: green transparent;
-  ">
-      <div id="board-container" style="
-        position: relative;
-        display: grid;
-        grid-template-columns: repeat(20, 38px);
-        gap: 0px;
-        background: #181a1f;
-        padding: 4px;
-        border-radius: 8px;
-        box-shadow: 0 0 10px rgba(0,0,0,0.5);
-        cursor: grab;
-      ">
+      <div id="board-wrapper" style="
+          width:100%;
+          height:100%;
+          overflow:auto;
+          position:relative;
+          scrollbar-width: thin;
+          scrollbar-color: green transparent;
+          cursor: grab;
+        ">
+          <div id="board-container" style="
+            position: relative;
+            display: grid;
+            grid-template-columns: repeat(${this.board.width}, ${TILE_SIZE}px);
+            gap: 0px;
+            background: #181a1f;
+          ">
+          </div>
       </div>
-  </div>
-`;
+      <div class="board-status" style="
+        margin-top: 12px;
+        font-family: sans-serif;
+        font-size: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      ">
+        <div>Estado: <span id="game-state">${this.controller.getState()}</span></div>
+        <div id="path-info">Selecciona origen para trazar camino.</div>
+      </div>
+      <style>
+        .tile {
+          width: ${TILE_SIZE}px;
+          height: ${TILE_SIZE}px;
+          display: grid;
+          place-items: center;
+          font-size: 20px;
+          border-radius: 0px;
+          user-select: none;
+          transition: transform 0.1s ease, filter 0.1s ease;
+          position: relative;
+        }
+        .tile:hover {
+          transform: scale(1.05);
+          filter: brightness(1.2);
+          outline: 1px solid rgba(255, 255, 255, 0.4);
+        }
+        .tile--path::after {
+          content: "";
+          position: absolute;
+          inset: 4px;
+          background: rgba(0, 0, 255, 0.18);
+          border-radius: 4px;
+        }
+        .board__hitbox {
+          position: absolute;
+          border: 2px dashed rgba(255, 215, 0, 0.8);
+          pointer-events: none;
+          box-sizing: border-box;
+        }
+      </style>
+    `;
 
+    this.pathInfoElement = this.querySelector("#path-info") as HTMLElement | null;
     this.renderBoard();
-
   }
 
   private renderBoard(): void {
-    const container = this.querySelector("#board-container")! as HTMLElement;
+    const container = this.querySelector("#board-container") as HTMLElement | null;
+    if (!container) return;
+
     container.innerHTML = "";
-    container.style.gridTemplateColumns = `repeat(${this.board.width}, 38px)`;
+    container.style.gridTemplateColumns = `repeat(${this.board.width}, ${TILE_SIZE}px)`;
     container.style.position = "relative";
 
-    const groups = new Map<string, { tiles: any[]; min_x: number; max_x: number; min_y: number; max_y: number }>();
+    this.clearPath();
+    this.selectionElement = null;
+    if (this.hitboxOverlay) {
+      this.hitboxOverlay.remove();
+      this.hitboxOverlay = null;
+    }
+
+    const groups = new Map<
+      string,
+      { tiles: TileModel[]; min_x: number; max_x: number; min_y: number; max_y: number }
+    >();
 
     for (const row of this.board.tiles) {
       for (const tile of row) {
@@ -120,58 +299,12 @@ export class BoardComponent extends HTMLElement {
         const div = document.createElement("div");
         div.className = "tile";
         div.style.backgroundColor = tile.color;
-        div.style.width = "38px";
-        div.style.height = "38px";
-        div.style.display = "grid";
-        div.style.placeItems = "center";
-        div.style.fontSize = "20px";
-        div.style.borderRadius = "0px";
-        div.style.userSelect = "none";
-        div.style.transition = "transform 0.1s ease, filter 0.1s ease";
-        div.style.position = "relative";
+        div.dataset.tileX = tile.x.toString();
+        div.dataset.tileY = tile.y.toString();
 
         if (!tile.groupId && tile.emoji) {
           div.textContent = tile.emoji;
         }
-
-        div.addEventListener("click", () => {
-          const clickedX = tile.x;
-          const clickedY = tile.y;
-
-          if (this.selectedStartTile === null) {
-            this.selectedStartTile = { x: clickedX, y: clickedY };
-            console.log(`Punto de inicio seleccionado: (${clickedX}, ${clickedY})`);
-            return;
-          }
-
-          const start = this.selectedStartTile;
-          const goal = { x: clickedX, y: clickedY };
-
-          if (this.pathElement) {
-            container.removeChild(this.pathElement);
-            this.pathElement = null;
-          }
-          const existingArrowContainer = container.querySelector('#arrows-overlay');
-          if (existingArrowContainer) {
-            container.removeChild(existingArrowContainer);
-          }
-
-          const transitableMatrix = this.board.getTransitableMatrix();
-          const path = this.board.aStar(transitableMatrix, start, goal);
-
-          if (path && path.length > 0) {
-            console.log("Camino encontrado:", path);
-            this.drawArrowsForPath(container, path);
-          } else {
-            console.log("No se encontró un camino.");
-            const existingArrowContainer = container.querySelector('#arrows-overlay');
-            if (existingArrowContainer) {
-              container.removeChild(existingArrowContainer);
-            }
-          }
-
-          this.selectedStartTile = null;
-        });
 
         container.appendChild(div);
       }
@@ -179,116 +312,84 @@ export class BoardComponent extends HTMLElement {
 
     groups.forEach((groupData, groupId) => {
       const firstEmoji = groupData.tiles[0].emoji;
-      if (!firstEmoji) return;
-
-      const groupDiv = document.createElement("div");
-      groupDiv.className = "tile-group";
-      groupDiv.textContent = firstEmoji;
-
-      const width = (groupData.max_x - groupData.min_x + 1) * 38;
-      const height = (groupData.max_y - groupData.min_y + 1) * 38;
-      const left = groupData.min_x * 38;
-      const top = groupData.min_y * 38;
-
-      groupDiv.style.position = "absolute";
-      groupDiv.style.left = `${left}px`;
-      groupDiv.style.top = `${top}px`;
-      groupDiv.style.width = `${width}px`;
-      groupDiv.style.height = `${height}px`;
-      groupDiv.style.display = "flex";
-      groupDiv.style.alignItems = "center";
-      groupDiv.style.justifyContent = "center";
-      groupDiv.style.fontSize = `${Math.min(width, height) * 0.6}px`;
-      groupDiv.style.pointerEvents = "none";
-
-      container.appendChild(groupDiv);
+      if (firstEmoji) {
+        const groupDiv = document.createElement("div");
+        groupDiv.textContent = firstEmoji;
+        const width = (groupData.max_x - groupData.min_x + 1) * TILE_SIZE;
+        const height = (groupData.max_y - groupData.min_y + 1) * TILE_SIZE;
+        const left = groupData.min_x * TILE_SIZE;
+        const top = groupData.min_y * TILE_SIZE;
+        groupDiv.style.position = "absolute";
+        groupDiv.style.left = `${left}px`;
+        groupDiv.style.top = `${top}px`;
+        groupDiv.style.width = `${width}px`;
+        groupDiv.style.height = `${height}px`;
+        groupDiv.style.display = "flex";
+        groupDiv.style.alignItems = "center";
+        groupDiv.style.justifyContent = "center";
+        groupDiv.style.fontSize = `${Math.min(width, height)}px`;
+        groupDiv.style.lineHeight = `${height}px`;
+        groupDiv.style.margin = "0";
+        groupDiv.style.overflow = "hidden";
+        groupDiv.style.pointerEvents = "none";
+        container.appendChild(groupDiv);
+      }
+      if (groupId === CASTLE_GROUP_ID) {
+        const spanX = groupData.max_x - groupData.min_x + 1;
+        const spanY = groupData.max_y - groupData.min_y + 1;
+        const left = groupData.min_x * TILE_SIZE;
+        const top = groupData.min_y * TILE_SIZE;
+        const width = spanX * TILE_SIZE;
+        const height = spanY * TILE_SIZE;
+        const hitbox = document.createElement("div");
+        hitbox.className = "board__hitbox";
+        hitbox.style.left = `${left}px`;
+        hitbox.style.top = `${top}px`;
+        hitbox.style.width = `${width}px`;
+        hitbox.style.height = `${height}px`;
+        container.appendChild(hitbox);
+        this.hitboxOverlay = hitbox;
+      }
     });
   }
 
-  private drawArrowsForPath(
-    container: HTMLElement,
-    path: { x: number; y: number }[],
-    tileWidth: number = 38,
-    tileHeight: number = 38
-  ): void {
-    const existingArrowContainer = container.querySelector('#arrows-overlay');
-    if (existingArrowContainer) {
-      container.removeChild(existingArrowContainer);
-    }
-
-    if (path.length === 0) return;
-
-    const arrowContainer = document.createElement("div");
-    arrowContainer.id = "arrows-overlay";
-    arrowContainer.style.position = "absolute";
-    arrowContainer.style.top = "0";
-    arrowContainer.style.left = "0";
-    arrowContainer.style.width = "100%";
-    arrowContainer.style.height = "100%";
-    arrowContainer.style.pointerEvents = "none";
-    arrowContainer.style.zIndex = "10";
-
-    for (let i = 1; i < path.length; i++) {
-      const prevPoint = path[i - 1];
-      const currentPoint = path[i];
-
-      const dx = currentPoint.x - prevPoint.x;
-      const dy = currentPoint.y - prevPoint.y;
-
-      let directionKey: string | null = null;
-      if (dx === 1 && dy === 0) {
-        directionKey = "RIGHT";
-      } else if (dx === -1 && dy === 0) {
-        directionKey = "LEFT";
-      } else if (dx === 0 && dy === -1) {
-        directionKey = "UP";
-      } else if (dx === 0 && dy === 1) {
-        directionKey = "DOWN";
-      } else if (dx === 1 && dy === -1) {
-        directionKey = "UP_RIGHT";
-      } else if (dx === 1 && dy === 1) {
-        directionKey = "DOWN_RIGHT";
-      } else if (dx === -1 && dy === 1) {
-        directionKey = "DOWN_LEFT";
-      } else if (dx === -1 && dy === -1) {
-        directionKey = "UP_LEFT";
-      } else {
-        console.warn(`Dirección no reconocida entre (${prevPoint.x},${prevPoint.y}) y (${currentPoint.x},${currentPoint.y})`);
-        continue;
+  private highlightPathTiles(path: PointModel[]): void {
+    this.pathHighlightTiles = [];
+    for (const point of path) {
+      const tileElement = this.findTileElement(point.x, point.y);
+      if (tileElement) {
+        tileElement.classList.add("tile--path");
+        this.pathHighlightTiles.push(tileElement);
       }
-
-      const arrowTile = document.createElement("div");
-      arrowTile.style.position = "absolute";
-      arrowTile.style.width = `${tileWidth}px`;
-      arrowTile.style.height = `${tileHeight}px`;
-      arrowTile.style.left = `${prevPoint.x * tileWidth}px`;
-      arrowTile.style.top = `${prevPoint.y * tileHeight}px`;
-      arrowTile.style.display = "flex";
-      arrowTile.style.alignItems = "center";
-      arrowTile.style.justifyContent = "center";
-      arrowTile.style.fontSize = "24px";
-      arrowTile.style.color = "rgba(0, 0, 255, 0.7)";
-      arrowTile.style.fontFamily = "Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif";
-      arrowTile.style.textAlign = "center";
-      arrowTile.style.lineHeight = `${tileHeight}px`;
-
-      const emoji = EmojisModel.DIRECTIONS[directionKey as keyof typeof EmojisModel.DIRECTIONS];
-      if (emoji) {
-        arrowTile.textContent = emoji;
-      } else {
-        arrowTile.textContent = "?";
-      }
-
-      arrowContainer.appendChild(arrowTile);
     }
-
-    container.appendChild(arrowContainer);
   }
 
-  static get observedAttributes(): string[] {
-    return [];
+  private updatePathInfo(message: string): void {
+    if (!this.pathInfoElement) {
+      this.pathInfoElement = this.querySelector("#path-info") as HTMLElement | null;
+    }
+    if (this.pathInfoElement) {
+      this.pathInfoElement.textContent = message;
+    }
   }
 
+  private findTileElement(x: number, y: number): HTMLElement | null {
+    return this.querySelector(`[data-tile-x="${x}"][data-tile-y="${y}"]`) as HTMLElement | null;
+  }
 
+  private resolveDirection(prev: PointModel, current: PointModel): string {
+    const dx = current.x - prev.x;
+    const dy = current.y - prev.y;
+
+    if (dx === 1 && dy === 0) return EmojisModel.DIRECTIONS.RIGHT;
+    if (dx === -1 && dy === 0) return EmojisModel.DIRECTIONS.LEFT;
+    if (dx === 0 && dy === -1) return EmojisModel.DIRECTIONS.UP;
+    if (dx === 0 && dy === 1) return EmojisModel.DIRECTIONS.DOWN;
+    if (dx === 1 && dy === -1) return EmojisModel.DIRECTIONS.UP_RIGHT;
+    if (dx === 1 && dy === 1) return EmojisModel.DIRECTIONS.DOWN_RIGHT;
+    if (dx === -1 && dy === 1) return EmojisModel.DIRECTIONS.DOWN_LEFT;
+    if (dx === -1 && dy === -1) return EmojisModel.DIRECTIONS.UP_LEFT;
+
+    return "?";
+  }
 }
-
