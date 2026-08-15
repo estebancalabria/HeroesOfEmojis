@@ -19,9 +19,11 @@ export abstract class GameComponent extends HTMLElement {
 
   connectedCallback(): void {
     this.addEventListener('click', this.handleClick as EventListener);
+    this.controller.registerComponent(this);
   }
 
   disconnectedCallback(): void {
+    this.controller.unregisterComponent(this);
     this.removeEventListener('click', this.handleClick as EventListener);
   }
 

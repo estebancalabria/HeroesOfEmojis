@@ -1,9 +1,11 @@
 import { BoardModel } from "../../models/board.model.js";
 import { EmojisModel } from "../../models/emojis.model.js";
+import { Hero } from "../../models/hero.model.js";
 import type { PointModel } from "../../models/point.model.js";
 import { TileModel, TileTypes } from "../../models/tile.model.js";
-import type { GameState } from "../../models/game-state.model.js";
+import { GameState } from "../../models/game-state.model.js";
 import { GameComponent } from "../GameComponent.js";
+import type { HeroComponent } from "../Hero/Hero.component.js";
 import { enableDragScroll } from "./Board.drag-scroll.js";
 
 export type TileClickPayload = {
@@ -13,6 +15,12 @@ export type TileClickPayload = {
 
 const TILE_SIZE = 38;
 const CASTLE_GROUP_ID = "Player_1_Castle";
+const CASTLE_START_X = 5;
+const CASTLE_START_Y = 5;
+const CASTLE_SIZE = 4;
+const CASTLE_EMOJI = "🏰";
+const HERO_TAG_NAME = "hero-component";
+const UI_VERSION = "2026-08-15.3";
 
 export class BoardComponent extends GameComponent {
   private board: BoardModel;
@@ -21,11 +29,14 @@ export class BoardComponent extends GameComponent {
   private pathHighlightTiles: HTMLElement[] = [];
   private pathInfoElement: HTMLElement | null = null;
   private hitboxOverlay: HTMLElement | null = null;
+  private hero: Hero | null = null;
+  private heroElement: HeroComponent | null = null;
 
   constructor() {
     super();
     this.board = new BoardModel(20, 20);
     this.initializeBoard();
+    this.initializeHero();
   }
 
   connectedCallback(): void {
@@ -50,10 +61,6 @@ export class BoardComponent extends GameComponent {
     element.style.outline = "2px solid #ffd700";
     element.style.outlineOffset = "-2px";
     this.selectionElement = element;
-  }
-
-  announcePathStart(tile: TileModel): void {
-    this.updatePathInfo(`Inicio (${tile.x}, ${tile.y}) → selecciona destino`);
   }
 
   showNoPath(start: PointModel, goal: PointModel): void {
@@ -135,6 +142,12 @@ export class BoardComponent extends GameComponent {
     if (stateElement) {
       stateElement.textContent = state;
     }
+
+    if (state === GameState.Waiting) {
+      this.updatePathInfo("Selecciona un héroe para trazar camino.");
+    } else if (state === GameState.HeroSelected) {
+      this.updatePathInfo("Selecciona un destino para el héroe.");
+    }
   }
 
   protected createClickPayload(event: Event): TileClickPayload | undefined {
@@ -157,16 +170,11 @@ export class BoardComponent extends GameComponent {
     this.board.get(0, 0)!.emoji = "🌲";
     this.board.get(1, 0)!.emoji = "🌲";
 
-    const castleStartX = 5;
-    const castleStartY = 5;
-    const castleSize = 4;
-    const castleEmoji = "🏰";
-
-    for (let y = castleStartY; y < castleStartY + castleSize; y++) {
-      for (let x = castleStartX; x < castleStartX + castleSize; x++) {
+    for (let y = CASTLE_START_Y; y < CASTLE_START_Y + CASTLE_SIZE; y++) {
+      for (let x = CASTLE_START_X; x < CASTLE_START_X + CASTLE_SIZE; x++) {
         const tile = this.board.get(x, y);
         if (tile) {
-          tile.emoji = castleEmoji;
+          tile.emoji = CASTLE_EMOJI;
           tile.groupId = CASTLE_GROUP_ID;
         }
       }
@@ -182,6 +190,18 @@ export class BoardComponent extends GameComponent {
       const t = this.board.get(x, y)!;
       t.type = TileTypes.WATER;
     }
+  }
+
+  private initializeHero(): void {
+    const entryX = CASTLE_START_X + Math.floor(CASTLE_SIZE / 2);
+    const entryY = CASTLE_START_Y + CASTLE_SIZE;
+    this.hero = new Hero({
+      id: "hero-1",
+      name: "Caballero",
+      emoji: EmojisModel.HEROES.KNIGHT,
+      position: { x: entryX, y: entryY },
+      movementPoints: 12,
+    });
   }
 
   private render(): void {
@@ -212,8 +232,9 @@ export class BoardComponent extends GameComponent {
         flex-direction: column;
         gap: 4px;
       ">
+        <div id="board-version">Versión: ${UI_VERSION}</div>
         <div>Estado: <span id="game-state">${this.controller.getState()}</span></div>
-        <div id="path-info">Selecciona origen para trazar camino.</div>
+        <div id="path-info">Selecciona un héroe para trazar camino.</div>
       </div>
       <style>
         .tile {
@@ -351,6 +372,55 @@ export class BoardComponent extends GameComponent {
         this.hitboxOverlay = hitbox;
       }
     });
+
+    this.renderHero(container);
+  }
+
+  private renderHero(container: HTMLElement): void {
+    if (!this.hero) return;
+
+    if (!this.heroElement) {
+      this.heroElement = document.createElement(HERO_TAG_NAME) as HeroComponent;
+      this.heroElement.style.zIndex = "20";
+    }
+
+    this.heroElement.style.width = `${TILE_SIZE}px`;
+    this.heroElement.style.height = `${TILE_SIZE}px`;
+    this.heroElement.style.left = `${this.hero.position.x * TILE_SIZE}px`;
+    this.heroElement.style.top = `${this.hero.position.y * TILE_SIZE}px`;
+
+    if (!this.heroElement.isConnected) {
+      container.appendChild(this.heroElement);
+    }
+
+    this.applyHeroData();
+  }
+
+  private applyHeroData(): void {
+    if (!this.hero || !this.heroElement) {
+      return;
+    }
+
+    const maybeHero = this.heroElement as unknown as { setHero?: (hero: Hero) => void };
+
+    if (typeof maybeHero.setHero === "function") {
+      maybeHero.setHero(this.hero);
+      return;
+    }
+
+    this.heroElement.textContent = this.hero.emoji;
+    this.heroElement.dataset.heroId = this.hero.id;
+
+    customElements
+      .whenDefined(HERO_TAG_NAME)
+      .then(() => {
+        if (!this.hero || !this.heroElement) return;
+        const heroInstance = this.heroElement as unknown as { setHero?: (hero: Hero) => void };
+        heroInstance.setHero?.(this.hero);
+      })
+      .catch(() => {
+        // ignored: si falla la definición del custom element, dejamos el emoji plano.
+      });
   }
 
   private highlightPathTiles(path: PointModel[]): void {
