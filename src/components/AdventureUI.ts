@@ -26,6 +26,7 @@ export class AdventureUI {
   private readonly selectHeroAction = requiredElement<HTMLButtonElement>("#action-select-hero");
   private readonly centerHeroAction = requiredElement<HTMLButtonElement>("#action-center-hero");
   private readonly centerCastleAction = requiredElement<HTMLButtonElement>("#action-center-castle");
+  private readonly nextTurnAction = requiredElement<HTMLButtonElement>("#action-next-turn");
   private readonly rosterHeroEmoji = requiredElement<HTMLElement>("#roster-hero-emoji");
   private readonly rosterHeroName = requiredElement<HTMLElement>("#roster-hero-name");
   private readonly heroEmpty = requiredElement<HTMLElement>("#hero-empty");
@@ -52,6 +53,7 @@ export class AdventureUI {
     this.selectHeroAction.addEventListener("click", this.selectHero);
     this.centerHeroAction.addEventListener("click", this.centerHero);
     this.centerCastleAction.addEventListener("click", this.centerCastle);
+    this.nextTurnAction.addEventListener("click", this.startNextTurn);
     this.update();
   }
 
@@ -69,6 +71,7 @@ export class AdventureUI {
     this.selectHeroAction.disabled = !hero || moving;
     this.centerHeroAction.disabled = !hero;
     this.centerCastleAction.disabled = castles.length === 0;
+    this.nextTurnAction.disabled = !hero || moving;
     this.heroSelect.setAttribute("aria-pressed", String(view.heroSelected));
     this.selectHeroAction.setAttribute("aria-pressed", String(view.heroSelected));
     this.rosterHeroEmoji.textContent = hero?.emoji ?? "";
@@ -79,7 +82,9 @@ export class AdventureUI {
       this.heroEmoji.textContent = hero.emoji;
       this.heroName.textContent = hero.name;
       this.heroPosition.textContent = `(${hero.x}, ${hero.y})`;
-      this.heroMovement.textContent = String(hero.movementPoints);
+      this.heroMovement.textContent = Number.isInteger(hero.movementPoints)
+        ? String(hero.movementPoints)
+        : hero.movementPoints.toFixed(1);
     }
 
     const stateLabels: Record<GameState, string> = {
@@ -126,16 +131,21 @@ export class AdventureUI {
       this.clearTerrain();
       return;
     }
-    const labels: Record<string, string> = {
-      grass: "Pradera", water: "Agua", forest: "Bosque",
-      mountain: "Montaña", sand: "Arena", snow: "Nieve", castle: "Castillo",
-    };
     const terrain = tile.dataset.terrain;
     if (!terrain) {
       this.clearTerrain();
       return;
     }
-    this.statusTerrain.textContent = `${labels[terrain] ?? terrain} · ${tile.dataset.tileX}, ${tile.dataset.tileY}`;
+    const label = tile.dataset.terrainLabel ?? terrain;
+    const cost = Number(tile.dataset.movementCost);
+    const movement = tile.dataset.requiresBoat === "true"
+      ? "requiere barco"
+      : `costo ${Number.isInteger(cost) ? cost : cost.toFixed(1)}`;
+    const content = tile.dataset.contentKind === "obstacle" || tile.dataset.contentKind === "structure"
+      ? " · bloqueado"
+      : "";
+    this.statusTerrain.textContent =
+      `${label} · ${tile.dataset.tileX}, ${tile.dataset.tileY} · ${movement}${content}`;
   };
 
   private clearTerrain = (): void => {
@@ -212,18 +222,18 @@ export class AdventureUI {
 
     const colors: Record<string, string> = {
       grass: "#658748",
-      forest: "#355c34",
-      water: "#367e8c",
-      mountain: "#8c897b",
-      sand: "#bba675",
+      dirt: "#8d7252",
       snow: "#cfdad1",
-      castle: "#8a8171",
+      swamp: "#55654a",
+      lava: "#713e36",
+      desert: "#bba675",
+      sea: "#367e8c",
     };
     for (const tile of view.tiles) {
       context.fillStyle = colors[tile.type] ?? tile.color;
       context.fillRect(tile.x * scale, tile.y * scale, scale, scale);
       if (tile.emoji && !tile.groupId) {
-        context.fillStyle = "#294926";
+        context.fillStyle = tile.contentKind === "decoration" ? "#7d8e58" : "#294926";
         context.fillRect(tile.x * scale + 2, tile.y * scale + 1, 4, 6);
       }
     }
@@ -300,6 +310,10 @@ export class AdventureUI {
     const castles = this.getCastles(this.board.getView());
     const castle = castles.find(item => item.id === this.selectedCastleId) ?? castles[0];
     if (castle) this.centerOn((castle.minX + castle.maxX) / 2, (castle.minY + castle.maxY) / 2);
+  };
+
+  private startNextTurn = (): void => {
+    this.board.startNextTurnFromPanel();
   };
 
   private centerOn(x: number, y: number): void {

@@ -1,0 +1,481 @@
+# PLAN-0002 — Agregar tipos de terrenos
+
+## 1. Objetivo
+
+Ampliar el mundo de Heroes of Emojii desde un tablero principalmente de pradera, con árboles y pequeños lagos, hacia un mapa de fantasía organizado en siete regiones de terreno:
+
+- hierba (`grass`);
+- tierra (`dirt`);
+- nieve (`snow`);
+- pantano (`swamp`);
+- lava (`lava`);
+- desierto (`desert`);
+- mar (`sea`).
+
+El cambio debe incorporar estas propiedades al modelo, renderizado, minimapa, información contextual, generación del mapa y cálculo de rutas. Cada ruta se evaluará por su costo total de movimiento, no solo por la cantidad de casillas, y el héroe consumirá los puntos de movimiento disponibles.
+
+El alcance incluye terrenos terrestres transitables, el mar bloqueado para el héroe actual, regiones geográficas coherentes, obstáculos independientes del terreno, textura y transiciones visuales, minimapa y cámara compatibles con un mapa mayor. No incluye implementar barcos, combate, niebla de guerra, descubrimiento, turnos completos ni un editor de mapas.
+
+El proyecto conserva la identidad visual con emojis para héroes, castillos, obstáculos, decoraciones y objetos. No se rediseñan el panel lateral ni la barra inferior.
+
+## 2. Estado actual
+
+### 2.1. Modelo y generación del mapa
+
+- [src/models/tile.model.ts](../src/models/tile.model.ts) define `TileType` con `name`, `color` y `transitable`, y `TileModel` con coordenadas, tipo, un único `emoji` opcional y `groupId`.
+- `TileTypes` mezcla categorías que no deberían considerarse todas terrenos base: `GRASS`, `WATER`, `FOREST`, `MOUNTAIN`, `SAND`, `CASTLE` y `SNOW`. `FOREST`, `MOUNTAIN` y `CASTLE` son tipos de celda aunque conceptualmente corresponden a obstáculos, decoraciones o entidades.
+- La transitabilidad actual está implícita en `TileModel.transitable`: una celda es transitable únicamente si no tiene `emoji` y su tipo es transitable. Esto hace que todo emoji sea obstáculo, sin distinguir decoraciones, objetos interactivos, castillos ni unidades.
+- [src/models/board.model.ts](../src/models/board.model.ts) crea una matriz homogénea. El constructor `BoardModel(width, height, defaultType)` rellena todas las casillas con el tipo recibido, por defecto `TileTypes.GRASS`.
+- `BoardModel.getTransitableMatrix()` convierte las celdas a una matriz booleana. No conserva costos ni capacidades de movimiento.
+- No existe serialización, carga ni persistencia del mapa. Toda la distribución se construye directamente en `BoardComponent.initializeBoard()`.
+
+### 2.2. Mapa vigente
+
+- [src/components/Board/Board.component.ts](../src/components/Board/Board.component.ts) usa `BOARD_SIZE = 32`; el mundo vigente es de 32 × 32 casillas.
+- `initializeBoard()` coloca:
+  - dos árboles iniciales en `(0,0)` y `(1,0)`;
+  - un castillo de 4 × 4 desde `(5,5)` hasta `(8,8)`, con identificador `Player_1_Castle`;
+  - otro castillo de 4 × 4 desde `(27,27)` hasta `(30,30)`, con identificador `Castle_2`;
+  - cinco lagos pequeños compuestos por listas de coordenadas;
+  - ocho bosquetes, aplicados como emojis 🌲 sobre pradera.
+- `initializeHero()` crea el único héroe, 🤺 `Caballero`, en `(7,9)`, con 12 puntos de movimiento.
+- La ampliación actual no debe mover ni escalar estas coordenadas. Las entidades existentes se conservarán en sus posiciones lógicas originales.
+
+### 2.3. Renderizado y presentación
+
+- `BoardComponent.renderBoard()` crea una `div.tile` por celda, asigna clases `tile--<tipo>`, coordenadas, `data-terrain` y una variación determinista entre 0 y 3.
+- Los grupos, usados para castillos, se dibujan encima de las casillas como elementos absolutos y reciben un hitbox visual.
+- Los bordes de agua se calculan en el render comparando con casillas vecinas `TileTypes.WATER` y aplicando cuatro clases de esquina. Esto sirve como punto de partida para bordes costeros más completos, pero depende de un único tipo de agua.
+- [styles.css](../styles.css) ya aporta texturas de pradera, agua y cuatro variaciones; también posee estilos básicos para `mountain`, `sand`, `snow` y `castle`.
+- `AdventureUI.showTerrain()` traduce `data-terrain` a etiquetas y muestra nombre más coordenadas en `#status-terrain`.
+- `AdventureUI.drawMinimap()` vuelve a definir los colores de los tipos conocidos. El minimapa se genera desde `BoardView.tiles`; no duplica coordenadas del mundo.
+- El minimapa usa `scale = 8` px por celda lógica, se adapta a su contenedor y distingue emojis no agrupados como obstáculos simples.
+
+### 2.4. Cámara, minimapa e interfaz
+
+- `VISIBLE_TILES = 24` y `MIN_TILE_SIZE = 32`. `BoardComponent.resizeBoard()` calcula una casilla uniforme a partir del viewport, por lo que el mundo actual no se muestra completamente en ventanas normales.
+- `#board-wrapper` tiene scroll propio en ambos ejes y [src/components/Board/Board.drag-scroll.ts](../src/components/Board/Board.drag-scroll.ts) implementa arrastre con ratón y táctil.
+- `AdventureUI.updateViewport()` calcula el rectángulo visible del minimapa; `navigateMinimap()` y `navigateMinimapWithKeyboard()` mueven el scroll. `centerHero()` y `centerCastle()` centran entidades existentes.
+- La cámara, el minimapa y la navegación no están ligados a 32 casillas: usan `BoardView.width`, `BoardView.height`, `tileSize`, dimensiones y scroll reales. Por tanto, son compatibles con ampliar dimensiones si se preserva ese contrato.
+- [index.html](../index.html) ya contiene minimapa, selección, acciones, datos del héroe y barra inferior. No hace falta añadir ni reorganizar paneles.
+
+### 2.5. Movimiento vigente
+
+- `BoardModel.aStar(grid, start, goal)` es un A* sobre ocho direcciones:
+  - cuatro vecinos cardinales y cuatro diagonales;
+  - costo uniforme de 1 por cada paso;
+  - heurística Chebyshev;
+  - diagonales permitidas únicamente si ambas casillas cardinales adyacentes son transitables;
+  - selección del camino por menor número de pasos.
+- `BoardComponent.calculatePath()` crea una matriz booleana y llama a `aStar`. `BoardComponent.renderPath()` dibuja flechas y señala casillas, pero informa solo la cantidad de pasos.
+- `GameController.handleBoardClick()` calcula la ruta y comienza inmediatamente `BoardComponent.animateHeroMovement()`. No existe una fase de confirmación.
+- La animación tarda `HERO_STEP_DURATION_MS = 500` por paso, mueve el héroe pero no usa `canSpend()` ni `spend()`.
+- [src/models/hero.model.ts](../src/models/hero.model.ts) ya define `movementPoints`, `moveTo()`, `canSpend()` y `spend()`. Sin embargo, el flujo actual muestra que esos puntos son informativos.
+- La clase `Hero` no contiene un estado de barco ni capacidades de terreno. No se encontró funcionalidad de barcos, puertos, embarque, desembarque ni entidades navales.
+
+## 3. Modelo de terrenos
+
+### 3.1. Terrenos requeridos
+
+| Terreno | Identificador | Movilidad relativa | Costo por entrada | Restricción |
+|---|---:|---:|---:|---|
+| Hierba | `grass` | 100 % | 1.0 | Transitable a pie |
+| Tierra | `dirt` | 100 % | 1.0 | Transitable a pie |
+| Nieve | `snow` | 66 % | 1.5 | Transitable a pie |
+| Pantano | `swamp` | 66 % | 1.5 | Transitable a pie |
+| Lava | `lava` | 100 % | 1.0 | Solo suelo volcánico estable; grietas y volcanes siguen siendo obstáculos |
+| Desierto | `desert` | 50 % | 2.0 | Transitable a pie |
+| Mar | `sea` | No transitable a pie | Infinito para el héroe terrestre | Requiere una capacidad o entidad naval que hoy no existe |
+
+El costo se asignará a **entrar en la casilla destino**. Partiendo de los 12 puntos actuales:
+
+- 12 entradas sobre hierba, tierra o lava cuestan 12;
+- ocho entradas sobre nieve o pantano cuestan 12;
+- seis entradas sobre desierto cuestan 12;
+- ninguna entrada de un héroe terrestre al mar es válida.
+
+Se permiten valores fraccionarios; los mensajes y cálculos deben conservar una representación decimal suficiente y evitar acumulaciones de coma flotante visibles, por ejemplo normalizando a un decimal cuando se muestra.
+
+### 3.2. Separación de capas conceptuales
+
+`TileType` debe representar exclusivamente terreno base. Los siguientes tipos actuales dejan de funcionar como terreno lógico durante la implementación: `FOREST`, `MOUNTAIN` y `CASTLE`.
+
+Cada celda debe poder distinguir:
+
+1. **Terreno base:** uno de los siete identificadores anteriores y su costo.
+2. **Elementos decorativos:** detalles sin impacto en la ruta, como flores, piedras pequeñas, cañas, vapor o dunas.
+3. **Obstáculos:** árboles, cadenas montañosas, volcanes, grietas, rocas bloqueantes o edificios que impiden entrar.
+4. **Objetos interactivos:** recursos, lugares u objetos que puedan tener comportamiento propio sin ser parte del terreno.
+5. **Héroes y castillos:** entidades visibles con identidad y posición, manteniendo el agrupamiento actual de castillos.
+
+La capa de terreno no decide por sí sola la transitabilidad total. Para una celda, el costo será válido solamente si:
+
+- el tipo de terreno admite la capacidad del móvil;
+- no existe un obstáculo;
+- el móvil puede ocupar la entidad o casilla final según sus reglas.
+
+La propiedad actual `emoji` no debe seguir utilizándose como indicador universal de bloqueo, porque confunde las cinco categorías. La migración puede mantener el emoji como recurso de presentación, pero necesita metadatos semánticos para determinar si bloquea o interactúa.
+
+### 3.3. Decisión sobre el mar y barcos
+
+No hay infraestructura naval que reutilizar. Durante este cambio:
+
+- `sea` se conserva como terreno no transitable para el `Hero` existente;
+- A* no devuelve rutas que crucen casillas de mar;
+- la información contextual debe indicar que requiere barco;
+- las estructuras de movimiento deben consultar una capacidad del móvil o un evaluador de entrada, en vez de dejar escrita una excepción fija en `renderPath()` o en la interfaz.
+
+La navegación por barco queda fuera de criterios de aceptación hasta que exista un modelo real de embarcación. No debe simularse convirtiendo el agua en `grass`, usando un emoji decorativo como barco ni elevando artificialmente la transitabilidad de `sea`.
+
+## 4. Diseño del nuevo mapa
+
+### 4.1. Dimensiones
+
+Propuesta: ampliar el mundo de **32 × 32 a 48 × 40** casillas.
+
+Motivos:
+
+- permite siete regiones suficientemente extensas sin convertirlas en parches de pocas casillas;
+- conserva íntegramente las coordenadas `(0..31, 0..31)` y, por tanto, castillo, héroe, bosques y lagos actuales;
+- añade 1.875 veces el área inicial;
+- con `VISIBLE_TILES = 24`, mantiene aproximadamente 24 casillas visibles en cada eje a escala calculada y justifica el scroll/cámara existentes;
+- permite una costa conectada y regiones de transición sin superponer todos los castillos;
+- un incremento mayor no aporta valor visible mientras solo exista un héroe y dos castillos.
+
+La extensión se hará hacia el este y hacia el sur; no se insertarán filas o columnas antes del contenido actual. El segundo castillo conservará `(27,27)`. Los castillos seguirán rodeados o conectados por suelo accesible; ningún castillo debe quedar aislado por mar, lava bloqueante o desierto sin puntos razonables de entrada.
+
+### 4.2. Distribución geográfica propuesta
+
+Las bandas son una guía de diseño, no rectángulos rígidos. Los límites deberán ser irregulares y combinar franjas de tierra o praderas de transición.
+
+| Región | Área orientativa en un mapa 48 × 40 | Organización |
+|---|---|---|
+| Hierba | Centro, oeste y noroeste, aproximadamente `x 0..31`, `y 8..28` | Base templada. Incluye los dos castillos existentes, el área del héroe y corredores de conexión. Praderas abiertas y bosques dispersos como obstáculos/decoración. |
+| Nieve | Extremo norte, aproximadamente `x 10..31`, `y 0..8` | Franja fría continua con montañas nevadas. El cuadrante inmediato del castillo de `(5,5)` debe conservar un enclave de hierba accesible. |
+| Tierra | Transiciones norte-centro, centro-oeste y centro-sur, alrededor de `x 13..36`, `y 8..29` | Cinturón entre hierba, desierto, lava y pantano; caminos naturales sin vegetación. |
+| Desierto | Suroeste y sur, aproximadamente `x 0..16`, `y 29..39` | Región extensa con borde gradual mediante tierra, dunas y vegetación escasa. |
+| Pantano | Sur central, aproximadamente `x 17..33`, `y 28..39` | Zona baja conectada a extensiones de agua interior. Los lagos actuales cercanos pueden transformarse en cuerpos de agua o integrarse a su periferia, no quedar como ruido aleatorio. |
+| Lava | Noreste, aproximadamente `x 32..43`, `y 2..18` | Península volcánica clara. El suelo de lava es transitable; roca, cráteres y grietas bloquean casillas concretas. Un corredor de tierra conecta la región con la hierba central. |
+| Mar | Este y sudeste conectados, aproximadamente `x 44..47` en el este y `x 34..47`, `y 24..39` | Gran masa continua, con golfo, costa irregular, bahías y al menos una península. Puede contener islas pequeñas solo si su accesibilidad futura por barco está explícitamente prevista. |
+
+La generación no debe elegir un tipo independiente por casilla con probabilidad uniforme. Se recomienda una definición determinista por regiones y máscaras:
+
+1. crear una matriz base de `grass`;
+2. pintar las regiones principales por el área y pesos anteriores;
+3. perturbar sus bordes con ruido determinista de baja frecuencia o reglas de vecindario;
+4. reservar corredores y accesos de castillos/héroes antes de colocar obstáculos;
+5. aplicar cuerpos de agua conectados;
+6. aplicar transiciones y variaciones de textura;
+7. colocar decoraciones y obstáculos;
+8. validar conectividad terrestre y accesibilidad de entidades importantes.
+
+Las variaciones pueden ser deterministas por coordenadas, como ya ocurre con `data-variation`; no se requiere aleatoriedad persistente para esta primera versión.
+
+### 4.3. Reglas geográficas
+
+- Toda región debe tener un núcleo continuo reconocible.
+- No se admiten casillas de desierto, nieve, pantano o lava aisladas en toda la extensión salvo como detalles decorativos.
+- Las transiciones usarán una o más filas de casillas del tipo ambiental adyacente: por ejemplo `grass → dirt → desert`, o `dirt → lava`.
+- Las masas marítimas deben estar conectadas por celdas ortogonales; dos cuerpos aislados no se presentan como “mar” salvo que sean lagos interiores declarados.
+- Las islas son opcionales para esta iteración. Si se añaden, no deben contener los castillos actuales y deben marcarse como inaccesibles con el héroe terrestre.
+- Los corredores terrestres se validarán antes de bloquearlos con árboles, montañas o edificios.
+- Los obstáculos grandes serán visuales separados de la textura base: una montaña nevada sigue estando ubicada sobre una casilla cuyo terreno puede ser nieve, tierra o hierba.
+
+## 5. Representación visual
+
+### 5.1. Apariencia por terreno
+
+| Terreno | Base visual | Texturas/variaciones | Elementos regionales |
+|---|---|---|---|
+| Hierba | Verdes medios con iluminaciones naturales | Manchas, briznas, flores pequeñas y cuatro o más variaciones de tono | Árboles, setos, flores, piedras pequeñas, castillos |
+| Tierra | Ocre marrón o gris terroso | Surcos, guijarros, senderos y suelo seco | Pistas, troncos, piedras, borde de bosques/desierto |
+| Nieve | Blanco azulado y gris frío | Cristales, escarcha y sombras azuladas; evitar contraste plano blanco | Montañas nevadas, pinos, hielo decorativo, muñecos de nieve |
+| Pantano | Verde oliva oscuro y barro gris verdoso | Charcos, hierba húmeda, raíces y reflejos | Cañas, árboles muertos, lodo y pequeñas pozas no transitables |
+| Lava | Basalto oscuro, negro violáceo y rojo anaranjado | Grietas incandescentes y escorias; cada variación mantiene lectura de suelo estable | Cráter, volcán, fumarolas, rocas negras y grietas bloqueantes |
+| Desierto | Arena amarilla y beige | Dunas, ondas de viento, salpicaduras de piedras; transiciones hacia tierra | Cactus o arbustos escasos, ruinas, roca aislada |
+| Mar | Azul verdoso o azul profundo con movimiento sutil | Ondas, espuma y distintas luminancias; no usar texturas de hierba debajo | Costas, arrecifes o rocas marinas; barcos solo cuando exista funcionalidad |
+
+La textura debe facilitar distinguir el terreno a simple vista. La dificultad nunca se comunicará únicamente mediante color: la combinación de color, patrón, borde y detalle debe permitir reconocerlo.
+
+### 5.2. Variaciones y transiciones
+
+- Mantener la variación determinista por coordenadas ya usada por `BoardComponent.renderBoard()`, ampliando las clases a los siete terrenos.
+- Las transiciones entre dos terrenos no deben parecer un patrón de tablero ajedrezado. Pueden usarse:
+  - variaciones de borde por dirección;
+  - un color de mezcla controlado;
+  - pseudo-elementos con forma de península o ensenada;
+  - pequeñas superposiciones de textura.
+- Las ocho combinaciones direccionales pueden representarse con máscaras CSS, atributos de vecinos o clases de borde calculadas. Las clases existentes `water--northwest`, etc. son un precedente de bordes marítimos, pero deben ampliarse para Norte, Sur, Este y Oeste cuando corresponda.
+- El mar tendrá bordes de costa sobre el terreno terrestre adyacente o mediante una franja costera dentro de la casilla de agua. Debe diferenciar mar de charca/pantano, aun cuando ambos usen reflejos azules.
+- Lava no debe parecer agua roja. Las grietas deben estar restringidas al detalle visual y los obstáculos volcánicos han de ser legibles como entidades bloqueantes.
+
+### 5.3. Orden de renderizado
+
+El orden visual que debe mantenerse, de fondo a frente, es:
+
+1. terreno base y transiciones;
+2. decoración pasiva;
+3. obstáculos;
+4. objetos interactivos;
+5. hitbox/selección de castillo y héroe;
+6. resaltado y flechas de ruta.
+
+Los overlays de ruta no deben ocultar el tipo de terreno. Árboles, montañas y volcanes no deben confundirse con `forest`, `mountain` o `castle` como terrenos. Los emojis de héroes y castillos se mantienen.
+
+## 6. Cambios técnicos necesarios
+
+Todos los nombres de esta sección se refieren a archivos y funciones reales salvo los conceptos expresamente marcados como propuestos.
+
+### 6.1. Modelo de celda y terreno
+
+Modificar [src/models/tile.model.ts](../src/models/tile.model.ts):
+
+- redefinir `TileType` para incluir el costo relativo y propiedades necesarias para consultar la capacidad de movimiento;
+- reemplazar la taxonomía mezclada de `TileTypes` por los siete terrenos requeridos;
+- retirar el uso lógico de `WATER`, `SAND`, `FOREST`, `MOUNTAIN` y `CASTLE` como terrenos finales, migrando `WATER` a `SEA` y `SAND` a `DESERT`;
+- dejar de considerar automáticamente que cualquier `emoji` bloquea;
+- añadir representación separada o metadatos semánticos para decoración, obstáculo y objeto interactivo;
+- mantener las coordenadas, color y agrupación de entidad mientras la migración preserva compatibilidad con castillos.
+
+La API exacta puede encapsular estas consultas en un evaluador de movimiento propuesto, por ejemplo `getMovementCost(...)` o `canEnter(...)`; esos nombres son decisiones de implementación, no funciones existentes.
+
+### 6.2. Tablero y búsqueda de caminos
+
+Modificar [src/models/board.model.ts](../src/models/board.model.ts):
+
+- sustituir `getTransitableMatrix()` como única entrada de A* por una consulta que conserve el costo de cada transición;
+- hacer que `aStar()` reciba casillas/costos o un callback de costo dependiente del móvil;
+- acumular el costo de la casilla destino mediante `tentativeG`;
+- usar una heurística admisible. Manteniendo diagonales con costo geométrico unitario, `ChebyshevDistance × 1.0` sigue siendo admisible porque 1.0 es el menor costo terrestre;
+- conservar los ocho vecinos y `canMoveDiagonal()`, pero evaluar la entrada según capacidades y obstáculos;
+- impedir que la ruta corte esquinas alrededor de mar u obstáculos;
+- devolver, además de los puntos, el costo acumulado de la ruta o permitir calcularlo sin duplicar reglas.
+
+No se debe multiplicar el costo de diagonal por √2 si se pretende conservar las reglas actuales. La decisión vigente es: cada paso diagonal vale una transición, igual que una cardinal, pero toma el costo relativo del terreno de destino. Un cambio a distancia octil se consideraría una modificación de reglas y requeriría una decisión explícita separada.
+
+### 6.3. Generación y serialización conceptual del mapa
+
+Modificar `BoardComponent.initializeBoard()` en [src/components/Board/Board.component.ts](../src/components/Board/Board.component.ts):
+
+- cambiar `BOARD_SIZE` por dimensiones separadas coherentes con 48 × 40;
+- conservar las coordenadas actuales en la región superior izquierda;
+- separar la creación de terreno, conectividad, obstáculos/decoración y entidades;
+- aplicar regiones antes de las decoraciones, no almacenar una lista infinita de coordenadas del nuevo mundo;
+- validar castillos, héroe y pasillos antes de colocar obstáculos;
+- reservar la posibilidad de transportar la definición del mundo como datos, sin exigir persistencia en esta fase.
+
+No existe almacenamiento o serializador actual que ampliar. Si la definición se extrae de `initializeBoard()`, el implementador puede crear una estructura de datos declarativa propia y documentar el acceso desde `BoardComponent`; no debe introducir una fuente de verdad paralela en `AdventureUI`, en el minimapa o en CSS.
+
+Actualizar `getView()` y `BoardView` para exponer únicamente los datos que necesita la interfaz. El contrato puede incorporar nombre legible, costo, transitabilidad para el móvil actual y semántica visual suficiente, sin exponer objetos DOM ni hacer mutables las vistas.
+
+### 6.4. Renderizado y estilos
+
+Modificar `BoardComponent.renderBoard()` y [styles.css](../styles.css):
+
+- dibujar las clases de los siete terrenos;
+- sustituir comparaciones contra `TileTypes.WATER` por una comparación contra `TileTypes.SEA`;
+- ampliar la detección de costa a los cuatro lados y esquinas;
+- calcular vecinos para variaciones de transición;
+- aplicar capas separadas para textura, decoración y obstáculos;
+- conservar emojis sobre las casillas y grupos visuales para castillos;
+- conservar `pointer-events: none` en overlays decorativos o de ruta que no deban capturar clics;
+- evitar que la textura o un emoji decorativo cambie la selección de la celda.
+
+Los objetos agrupados y el héroe continúan posicionándose con porcentajes calculados a partir de las dimensiones reales del `BoardModel`.
+
+### 6.5. Controlador, héroe y animación
+
+Modificar [src/controllers/GameController.ts](../src/controllers/GameController.ts), [src/models/hero.model.ts](../src/models/hero.model.ts) y `BoardComponent`:
+
+- hacer que el cálculo incluya costo total;
+- decidir la validez mediante `Hero.canSpend(costoRuta)`;
+- mostrar un mensaje de puntos insuficientes y no iniciar la animación cuando el costo exceda el presupuesto;
+- descontar el costo de cada transición antes o al completar ese paso con `Hero.spend()`;
+- evitar que una animación pueda continuar si un costo inesperado no puede pagarse;
+- seguir usando `Hero.moveTo()` o asignación encapsulada equivalente para mantener posición;
+- notificar cada cambio de posición y puntos para que el panel y minimapa permanezcan sincronizados;
+- no reiniciar puntos automáticamente: no existe todavía un sistema de turnos.
+
+El destino actual está seleccionado con un clic y la animación comienza inmediatamente; ese flujo se conserva. Una ruta no se ejecutará de manera parcial cuando excede el presupuesto, salvo que un sistema de turnos futuro defina explícitamente movimiento interrumpido.
+
+### 6.6. Interfaz, minimapa y cámara
+
+Modificar [src/components/AdventureUI.ts](../src/components/AdventureUI.ts):
+
+- añadir colores minimapa para `dirt`, `swamp`, `lava`, `desert` y `sea`, conservando las nuevas regiones;
+- reemplazar la lectura de agua/arena anterior;
+- usar `terrainId` o el identificador actual para etiquetas y propiedades, sin duplicar los costos en el HTML;
+- mostrar en `#status-terrain` nombre, coordenadas, costo y, para mar, “requiere barco”;
+- mostrar el costo total y puntos restantes requeridos en el mensaje de ruta;
+- redibujar al ampliar el mundo y durante cada paso que consuma movimiento.
+
+La estructura de [index.html](../index.html), el panel lateral, la barra inferior y los controles no necesitan rediseño. En esta fase solo se les proporcionan más datos.
+
+`BoardComponent.resizeBoard()`, `Board.drag-scroll.ts`, `AdventureUI.updateViewport()` y la navegación del minimapa ya usan dimensiones dinámicas. Las pruebas de ampliación deben confirmar que centran correctamente castillos cercanos al extremo inferior derecho.
+
+## 7. Sistema de movimiento
+
+### 7.1. Flujo propuesto
+
+1. El usuario selecciona el héroe con el componente o panel.
+2. Hace clic en una casilla destino.
+3. `GameController.handleBoardClick()` solicita una ruta al tablero.
+4. El tablero consulta, por casilla vecina, si el héroe puede entrar y el costo de la transición.
+5. A* devuelve el camino de menor costo total, no el de menor número de pasos.
+6. Se compara el costo total con `movementPoints`.
+7. Si la ruta no existe, es marítima para un héroe terrestre o no tiene presupuesto, se conserva la selección y se muestra la causa concreta.
+8. Si es válida y pagable, se dibuja la ruta con flechas y costos totales.
+9. La animación avanza paso a paso, actualiza posición y consume el costo de cada destino.
+10. Al final, se muestra el costo gastado y los puntos restantes, se limpia la ruta y se restablece el estado actual.
+
+### 7.2. Propiedades de A*
+
+- Estado de cada nodo: coordenadas.
+- Vecinos: ocho direcciones.
+- Costo de transición: costo de terreno destino; infinito o ausencia si no puede entrar.
+- Heurística: distancia Chebyshev. Es coherente con el costo mínimo 1.0.
+- `gScore`: costo acumulado de movimiento, no pasos.
+- `fScore`: `gScore + heurística`.
+- Restricción diagonal: las dos adyacencias cardinales deben aceptar al móvil para evitar atravesar una esquina bloqueada.
+- Empates: cualquier regla determinista estable es válida. Puede preferirse menor `f`, luego mayor progreso o un orden fijo para evitar que el camino visual cambie entre ejecuciones.
+- Obstáculos: bloqueo con prioridad, incluso si el terreno base es económico.
+
+Ejemplo: una ruta de tres hierbas cuesta 3.0; una ruta alternativa de dos desiertos cuesta 4.0, aunque use menos pasos. Debe elegirse la ruta más económica, siempre que ambas sean válidas.
+
+### 7.3. Presupuesto y visualización
+
+- `renderPath()` debe informar, como mínimo: “costo X, puntos disponibles Y”.
+- Si el costo es mayor que los puntos: “Movimiento insuficiente: requiere X; disponibles Y”.
+- Si el destino no es accesible: distinguir “Sin camino terrestre” y el caso específico de destino marítimo cuando sea posible.
+- La animación no necesita cambiar de duración por costo; 500 ms por paso puede conservarse. Lo que cambia es el gasto, no la velocidad visual.
+- Durante la animación, `Hero.movementPoints` debe decrecer por el costo real de cada paso y `getView()` debe entregarlo actualizado.
+- La selección final se limpia de acuerdo con el flujo actual. Si una animación falla, no debe quedar una promesa de movimiento activa ni un costo parcialmente desconocido.
+- Se pueden colorear los segmentos de ruta según el terreno, pero el resaltado amarillo existente no debe eliminar la textura del terreno.
+
+## 8. Impacto en la interfaz
+
+### 8.1. Mapa
+
+- Nuevos estilos para los siete tipos y sus bordes.
+- Capas visuales separadas para no confundir árbol/montaña con terreno.
+- Tamaño lógico de 48 × 40 y geometría basada en `BoardView`, sin valores de dimensiones duplicados.
+- El viewport muestra una ventana y no intenta ajustar todo el mundo simultáneamente.
+
+### 8.2. Minimapa
+
+- Añadir siete colores únicos y legibles.
+- Mantener castillos, héroe y rectángulo de viewport.
+- El lienzo escala con `width` y `height`; el `scale = 8` actual puede mantenerse inicialmente, produciendo 384 × 320 px de mapa lógico.
+- La navegación por clic y teclado sigue funcionando mediante las dimensiones reales.
+- Los emojis y obstáculos pueden seguir representándose de manera simplificada, pero la región base debe leerse correctamente.
+
+### 8.3. Cámara y scroll
+
+- Conservación de `#board-wrapper`, scroll, arrastre, `ResizeObserver`, `VISIBLE_TILES` y `MIN_TILE_SIZE`.
+- `resizeBoard()` debe mantener el centro visible al redimensionar, como ya intenta.
+- Ampliar pruebas manuales de arrastre y minimapa hacia este y sur, donde se añaden nuevas regiones.
+- No se requiere zoom ni una nueva modalidad de cámara.
+
+### 8.4. Selección de héroe e indicadores
+
+- La selección sigue habilitada mediante el emoji y el botón del panel.
+- El panel muestra puntos actualizados, no un dato constante.
+- El indicador contextual muestra terreno, coordenadas, costo relativo y si el móvil puede entrar.
+- El mensaje de ruta muestra costo total; las flechas no se eliminan hasta finalizar o cancelar la interacción vigente.
+- Durante movimiento, las acciones siguen bloqueadas por la promesa actual.
+
+### 8.5. Panel lateral y barra inferior
+
+No se añaden ni se redistribuyen paneles. Los elementos de [index.html](../index.html) existentes reciben más información:
+
+- ficha del héroe: movimiento restante;
+- barra inferior: costo de camino, restricciones y llegada;
+- minimapa: nuevos colores;
+- `#status-terrain`: nombre/costo/restricción.
+
+## 9. Plan de implementación
+
+### Etapa 1 — Modelo de terreno y transición de datos
+
+- [ ] Separar terreno base, decoración, obstáculos, interactivos y entidades en `TileModel`.
+- [ ] Definir los siete `TileTypes` y sus costos.
+- [ ] Mantener una adaptación temporal para cargar contenido existente mientras se migran `WATER`/`SAND` y se retiran `FOREST`/`MOUNTAIN`/`CASTLE` como terrenos.
+- [ ] Verificar que una hierba con árbol decorativo no tenga la misma semántica que un objeto o una montaña bloqueante.
+
+**Verificación:** compilar con `npx tsc`; las 32 × 32 celdas vigentes conservan su representación y comportamiento antes de ampliar el mapa.
+
+### Etapa 2 — A* ponderado y presupuesto
+
+- [ ] Adaptar `getTransitableMatrix()`/`aStar()` para conservar costos.
+- [ ] Mantener diagonales y anti-corner-cutting.
+- [ ] Introducir el costo acumulado y una heurística Chebyshev de costo mínimo 1.0.
+- [ ] Conectar `Hero.canSpend()` y `Hero.spend()` en `GameController`/`BoardComponent`.
+- [ ] Añadir mensajes diferenciados para sin camino, mar y puntos insuficientes.
+
+**Verificación:** pruebas unitarias de [src/models/board.model.ts](../src/models/board.model.ts) para rutas terrestres, preferencia por menor costo, diagonal bloqueada, mar y precisión de costo; prueba del gasto de `Hero`.
+
+### Etapa 3 — Definición y expansión del mundo
+
+- [ ] Separar en `initializeBoard()` la construcción de regiones, entidades, obstáculos y decoraciones.
+- [ ] Cambiar dimensiones a 48 × 40 sin desplazar el contenido existente.
+- [ ] Pintar regiones conforme a la distribución propuesta y transiciones deterministas.
+- [ ] Crear una masa de mar conectada al este/sudeste.
+- [ ] Preservar ambos castillos, el héroe y accesos terrestres.
+
+**Verificación:** dimensiones, posiciones del héroe/castillos, conectividad terrestre de las entidades y ausencia de casillas críticas ocupadas por agua u obstáculos.
+
+### Etapa 4 — Renderizado y transiciones
+
+- [ ] Añadir estilos CSS para `dirt`, `swamp`, `lava`, `desert` y el `sea` migrado.
+- [ ] Añadir variaciones deterministas a cada terreno.
+- [ ] Sustituir bordes de agua por bordes de costa calculados por lado y por esquina.
+- [ ] Integrar la representación separada de decoraciones y obstáculos.
+- [ ] Confirmar contraste de ruta, castillos y héroe sobre todos los terrenos.
+
+**Verificación:** revisión visual de muestras de cada región, de todas las interfaces entre terrenos y de una costa con concavidades.
+
+### Etapa 5 — Minimap y cámara
+
+- [ ] Actualizar la paleta de `AdventureUI.drawMinimap()`.
+- [ ] Verificar el rectángulo visible sobre 48 × 40.
+- [ ] Verificar navegación y centrado sobre castillos/zonas del este y sur.
+- [ ] Mantener sincronización del minimapa al mover el héroe y gastar puntos.
+
+**Verificación:** el minimapa representa siete regiones, su viewport ocupa el área correcta y no muestra coordenadas fuera del mundo.
+
+### Etapa 6 — Información de movimiento y contexto
+
+- [ ] Mostrar costo de ruta y puntos restantes en la barra.
+- [ ] Mostrar terreno, coordenadas y costo en `#status-terrain`.
+- [ ] Mostrar restricción del mar y motivos específicos de rutas rechazadas.
+- [ ] Consumir puntos durante cada transición sin alterar la estructura del panel.
+
+**Verificación:** pruebas de interacción para ruta barata, ruta costosa, ruta inalcanzable, mar, movimiento diagonal y presupuesto insuficiente.
+
+### Etapa 7 — Validación final
+
+- [ ] Ejecutar `npx tsc`.
+- [ ] Ejecutar pruebas de modelo/controlador añadidas.
+- [ ] Recorrer manualmente todas las regiones y bordes.
+- [ ] Confirmar que no se movieron los castillos ni el héroe.
+- [ ] Confirmar que no hay rediseño del panel lateral o barra inferior.
+- [ ] Confirmar que no se consumen puntos por navegación de cámara ni selección.
+
+## 10. Criterios de aceptación
+
+1. Existen exactamente siete terrenos base con los identificadores `grass`, `dirt`, `snow`, `swamp`, `lava`, `desert` y `sea`.
+2. Los costos son respectivamente `1.0`, `1.0`, `1.5`, `1.5`, `1.0`, `2.0` e infinito/no válido para un héroe terrestre.
+3. Hierba, tierra, nieve, pantano, lava y desierto forman regiones reconocibles, no distribuciones aleatorias de casillas.
+4. El mar forma una masa conectada con costa irregular; no es transitable por el héroe actual.
+5. El mapa se amplía a 48 × 40 conservando coordenadas de castillos, héroe y elementos existentes.
+6. Los castillos y el héroe permanecen accesibles por tierra y no quedan bloqueados dentro de agua o volcanes.
+7. Árboles, montañas y otros obstáculos no alteran el identificador del terreno base; una celda decorativa no bloquea automáticamente.
+8. A* selecciona el camino de menor costo acumulado y no el de menor cantidad de pasos.
+9. Las diagonales siguen permitidas, conservan el costo de una transición y no cortan esquinas bloqueadas.
+10. Un héroe sin suficientes puntos no se mueve; una ruta válida descuenta exactamente el costo de las casillas recorridas.
+11. La interfaz muestra costo total, puntos disponibles/restantes y motivo de rechazo.
+12. El minimapa usa los siete terrenos y navega correctamente por el mundo ampliado.
+13. Cámara, arrastre, minimapa, panel lateral y barra inferior siguen funcionando sin rediseño estructural.
+14. El render distingue terreno, decoración, obstáculos, objetos, héroes y castillos.
+15. Se compila el proyecto con TypeScript estricto y las pruebas de rutas/costos añadidas pasan.
+16. No existe navegación naval ficticia ni una entidad barco sin reglas y modelo propios.

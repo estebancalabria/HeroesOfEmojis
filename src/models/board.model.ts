@@ -1,10 +1,24 @@
-// board.ts
-import {  TileModel, TileType, TileTypes } from "./tile.model.js";
+import { TileModel, TileType, TileTypes } from "./tile.model.js";
 import { PointModel } from "./point.model.js";
 
-/**
- * Representa el tablero completo (grid de tiles)
- */
+export type PathResult = {
+  points: PointModel[];
+  cost: number;
+};
+
+type MovementCost = (tile: TileModel) => number;
+
+const DIRECTIONS: PointModel[] = [
+  { x: 1, y: 0 },
+  { x: -1, y: 0 },
+  { x: 0, y: 1 },
+  { x: 0, y: -1 },
+  { x: 1, y: 1 },
+  { x: -1, y: -1 },
+  { x: 1, y: -1 },
+  { x: -1, y: 1 },
+];
+
 export class BoardModel {
   width: number;
   height: number;
@@ -15,140 +29,127 @@ export class BoardModel {
     this.height = height;
     this.tiles = [];
 
-    // Crear matriz base
     for (let y = 0; y < height; y++) {
       const row: TileModel[] = [];
       for (let x = 0; x < width; x++) {
-        row.push(new TileModel(
-          x,
-          y,
-          defaultType,
-          null,
-        ));
+        row.push(new TileModel(x, y, defaultType));
       }
       this.tiles.push(row);
     }
   }
 
-  /** Obtiene un tile seguro (null si está fuera de rango) */
   get(x: number, y: number): TileModel | null {
     if (x < 0 || y < 0 || x >= this.width || y >= this.height) return null;
     return this.tiles[y][x];
   }
 
-  /** Vecinos ortogonales (N, S, E, O) */
   getNeighbors(tile: TileModel): TileModel[] {
-    const dirs = [
+    const directions = [
       [0, -1],
       [0, 1],
       [-1, 0],
       [1, 0],
     ];
-    return dirs
+    return directions
       .map(([dx, dy]) => this.get(tile.x + dx, tile.y + dy))
-      .filter((t): t is TileModel => t !== null);
+      .filter((neighbor): neighbor is TileModel => neighbor !== null);
   }
 
-
-  /** Devuelve todos los tiles planos */
   flatten(): TileModel[] {
     return this.tiles.flat();
   }
 
-  /** Muestra el tablero en consola (solo debug) */
   print(): void {
-    const rows = this.tiles.map((r) =>
-      r.map((t) => (t.emoji ? t.emoji : "⬜")).join("")
+    const rows = this.tiles.map(row =>
+      row.map(tile => tile.emoji ? tile.emoji : "⬜").join("")
     );
     console.log(rows.join("\n"));
   }
 
-  /** Devuelve una matriz de booleanos donde true indica que la celda es transitable y false que no lo es */
   getTransitableMatrix(): boolean[][] {
-    return this.tiles.map(row =>
-      row.map(tile => {
-        // Consideramos transitables todos los tipos excepto agua y montaña
-        // Puedes ajustar esta lógica según tus reglas de juego
-        return tile.transitable;
-      })
-    );
+    return this.tiles.map(row => row.map(tile => tile.transitable));
   }
 
-  aStar(grid: boolean[][], start: PointModel, goal: PointModel): PointModel[] | null {
-    const rows = grid.length;
-    const cols = grid[0].length;
+  getMovementCostMatrix(): number[][] {
+    return this.tiles.map(row => row.map(tile => tile.movementCost));
+  }
 
-    const directions: PointModel[] = [
-      { x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }, // cardinales
-      { x: 1, y: 1 }, { x: -1, y: -1 }, { x: 1, y: -1 }, { x: -1, y: 1 } // diagonales
-    ];
+  findPath(start: PointModel, goal: PointModel, movementCost: MovementCost = tile => tile.movementCost): PathResult | null {
+    const startTile = this.get(start.x, start.y);
+    const goalTile = this.get(goal.x, goal.y);
+    if (!startTile || !goalTile || !Number.isFinite(movementCost(goalTile))) return null;
+    if (start.x === goal.x && start.y === goal.y) return { points: [start], cost: 0 };
 
-    const heuristic = (a: PointModel, b: PointModel) =>
-      Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)); // Chebyshev
-
+    const key = (point: PointModel): string => `${point.x},${point.y}`;
+    const heuristic = (point: PointModel): number =>
+      Math.max(Math.abs(point.x - goal.x), Math.abs(point.y - goal.y));
     const cameFrom = new Map<string, string>();
-    const gScore = Array.from({ length: rows }, () => Array(cols).fill(Infinity));
-    const fScore = Array.from({ length: rows }, () => Array(cols).fill(Infinity));
-    gScore[start.y][start.x] = 0;
-    fScore[start.y][start.x] = heuristic(start, goal);
-
+    const gScore = Array.from({ length: this.height }, () =>
+      Array<number>(this.width).fill(Infinity)
+    );
+    const fScore = Array.from({ length: this.height }, () =>
+      Array<number>(this.width).fill(Infinity)
+    );
     const openSet: PointModel[] = [start];
-    const key = (p: PointModel) => `${p.x},${p.y}`;
 
-    function canMoveDiagonal(cx: number, cy: number, nx: number, ny: number): boolean {
-      const dx = nx - cx;
-      const dy = ny - cy;
+    gScore[start.y][start.x] = 0;
+    fScore[start.y][start.x] = heuristic(start);
 
-      // No es diagonal → dejar pasar
+    const canEnter = (x: number, y: number): boolean => {
+      const tile = this.get(x, y);
+      if (!tile) return false;
+      const cost = movementCost(tile);
+      return Number.isFinite(cost) && cost >= 0;
+    };
+
+    const canMoveDiagonal = (current: PointModel, next: PointModel): boolean => {
+      const dx = next.x - current.x;
+      const dy = next.y - current.y;
       if (Math.abs(dx) !== 1 || Math.abs(dy) !== 1) return true;
-
-      // Si es diagonal, chequeamos las dos casillas cardinales
-      const cell1 = grid[cy][cx + dx];     // horizontal
-      const cell2 = grid[cy + dy][cx];     // vertical
-
-      return cell1 && cell2; // ambas deben ser transitables
-    }
+      return canEnter(current.x + dx, current.y) && canEnter(current.x, current.y + dy);
+    };
 
     while (openSet.length > 0) {
-      openSet.sort((a, b) => fScore[a.y][a.x] - fScore[b.y][b.x]);
+      openSet.sort((a, b) => {
+        const scoreDifference = fScore[a.y][a.x] - fScore[b.y][b.x];
+        if (scoreDifference !== 0) return scoreDifference;
+        const gDifference = gScore[a.y][a.x] - gScore[b.y][b.x];
+        if (gDifference !== 0) return gDifference;
+        return a.y - b.y || a.x - b.x;
+      });
       const current = openSet.shift()!;
 
       if (current.x === goal.x && current.y === goal.y) {
-        const path: PointModel[] = [];
-        let k = key(current);
-
-        while (k !== key(start)) {
-          const [x, y] = k.split(',').map(Number);
-          path.push({ x, y });
-          k = cameFrom.get(k)!;
+        const points: PointModel[] = [];
+        let currentKey = key(current);
+        while (currentKey !== key(start)) {
+          const [x, y] = currentKey.split(",").map(Number);
+          points.push({ x, y });
+          const previous = cameFrom.get(currentKey);
+          if (!previous) return null;
+          currentKey = previous;
         }
-        path.push(start);
-        return path.reverse();
+        points.push({ x: start.x, y: start.y });
+        points.reverse();
+        return { points, cost: gScore[current.y][current.x] };
       }
 
-      for (const dir of directions) {
-        const nx = current.x + dir.x;
-        const ny = current.y + dir.y;
+      for (const direction of DIRECTIONS) {
+        const next = {
+          x: current.x + direction.x,
+          y: current.y + direction.y,
+        };
+        if (!canEnter(next.x, next.y) || !canMoveDiagonal(current, next)) continue;
 
-        if (
-          nx < 0 || nx >= cols ||
-          ny < 0 || ny >= rows ||
-          !grid[ny][nx]
-        ) continue;
+        const tile = this.get(next.x, next.y)!;
+        const tentativeCost = gScore[current.y][current.x] + movementCost(tile);
+        if (tentativeCost >= gScore[next.y][next.x]) continue;
 
-        // Chequeo de diagonal no-clipeada
-        if (!canMoveDiagonal(current.x, current.y, nx, ny)) continue;
-
-        const tentativeG = gScore[current.y][current.x] + 1;
-
-        if (tentativeG < gScore[ny][nx]) {
-          cameFrom.set(key({ x: nx, y: ny }), key(current));
-          gScore[ny][nx] = tentativeG;
-          fScore[ny][nx] = tentativeG + heuristic({ x: nx, y: ny }, goal);
-
-          if (!openSet.some(p => p.x === nx && p.y === ny)) {
-            openSet.push({ x: nx, y: ny });
-          }
+        cameFrom.set(key(next), key(current));
+        gScore[next.y][next.x] = tentativeCost;
+        fScore[next.y][next.x] = tentativeCost + heuristic(next);
+        if (!openSet.some(point => point.x === next.x && point.y === next.y)) {
+          openSet.push(next);
         }
       }
     }
@@ -156,4 +157,11 @@ export class BoardModel {
     return null;
   }
 
+  aStar(grid: boolean[][], start: PointModel, goal: PointModel): PointModel[] | null {
+    const result = this.findPath(start, goal, tile => {
+      if (!grid[tile.y]?.[tile.x]) return Infinity;
+      return 1;
+    });
+    return result?.points ?? null;
+  }
 }

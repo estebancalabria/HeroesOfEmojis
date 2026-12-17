@@ -1,4 +1,4 @@
-import { BoardModel } from "../../models/board.model.js";
+import { BoardModel, type PathResult } from "../../models/board.model.js";
 import { EmojisModel } from "../../models/emojis.model.js";
 import { Hero } from "../../models/hero.model.js";
 import type { PointModel } from "../../models/point.model.js";
@@ -21,8 +21,13 @@ export type BoardView = {
     x: number;
     y: number;
     type: string;
+    label: string;
     color: string;
+    movementCost: number;
+    requiresBoat: boolean;
+    transitable: boolean;
     emoji: string | null;
+    contentKind: string;
     groupId: string | null;
   }>;
   hero: { id: string; name: string; emoji: string; x: number; y: number; movementPoints: number } | null;
@@ -34,7 +39,8 @@ export type BoardView = {
 
 const MIN_TILE_SIZE = 32;
 const VISIBLE_TILES = 24;
-const BOARD_SIZE = 32;
+const BOARD_WIDTH = 48;
+const BOARD_HEIGHT = 40;
 const CASTLE_GROUP_ID = "Player_1_Castle";
 const CASTLE_START_X = 5;
 const CASTLE_START_Y = 5;
@@ -42,7 +48,7 @@ const CASTLE_SIZE = 4;
 const CASTLE_EMOJI = "🏰";
 const HERO_TAG_NAME = "hero-component";
 const HERO_STEP_DURATION_MS = 500;
-const UI_VERSION = "2026-08-15.4";
+const UI_VERSION = "2026-12-17.1";
 
 export class BoardComponent extends GameComponent {
   private board: BoardModel;
@@ -60,7 +66,7 @@ export class BoardComponent extends GameComponent {
 
   constructor() {
     super();
-    this.board = new BoardModel(BOARD_SIZE, BOARD_SIZE);
+    this.board = new BoardModel(BOARD_WIDTH, BOARD_HEIGHT);
     this.initializeBoard();
     this.initializeHero();
   }
@@ -97,8 +103,13 @@ export class BoardComponent extends GameComponent {
         x: tile.x,
         y: tile.y,
         type: tile.type.name,
+        label: tile.type.label,
         color: tile.color,
+        movementCost: tile.type.movementCost,
+        requiresBoat: tile.type.requiresBoat,
+        transitable: tile.transitable,
         emoji: tile.emoji ?? null,
+        contentKind: tile.contentKind,
         groupId: tile.groupId ?? null,
       })),
       hero: hero ? {
@@ -124,6 +135,21 @@ export class BoardComponent extends GameComponent {
     if (this.hero) this.controller.selectHero(this.hero);
   }
 
+  startNextTurnFromPanel(): void {
+    this.controller.startNextTurn();
+  }
+
+  startNextTurn(): void {
+    if (!this.hero || this.heroIsMoving) return;
+    this.hero.startNextTurn();
+    this.clearPath();
+    this.clearTileSelection();
+    this.retainedMessageState = GameState.Waiting;
+    this.updatePathInfo(
+      `Comienza un nuevo turno. Movimiento disponible: ${this.formatCost(this.hero.movementPoints)}.`
+    );
+  }
+
   beginInteraction(): void {
     this.retainedMessageState = null;
   }
@@ -140,7 +166,18 @@ export class BoardComponent extends GameComponent {
 
   showNoPath(start: PointModel, goal: PointModel): void {
     this.retainedMessageState = GameState.HeroSelected;
-    this.updatePathInfo(`Sin camino desde (${start.x}, ${start.y}) a (${goal.x}, ${goal.y}).`);
+    const destination = this.board.get(goal.x, goal.y);
+    const reason = destination?.type.requiresBoat
+      ? "requiere un barco"
+      : "no existe una ruta terrestre";
+    this.updatePathInfo(`Sin camino a (${goal.x}, ${goal.y}): ${reason}.`);
+  }
+
+  showInsufficientMovement(required: number, available: number): void {
+    this.retainedMessageState = GameState.HeroSelected;
+    this.updatePathInfo(
+      `Movimiento insuficiente: requiere ${this.formatCost(required)} y quedan ${this.formatCost(available)}.`
+    );
   }
 
   clearTileSelection(): void {
@@ -151,12 +188,27 @@ export class BoardComponent extends GameComponent {
     }
   }
 
-  calculatePath(start: PointModel, goal: PointModel): PointModel[] | null {
-    const matrix = this.board.getTransitableMatrix();
-    return this.board.aStar(matrix, start, goal);
+  calculatePath(start: PointModel, goal: PointModel): PathResult | null {
+    return this.board.findPath(start, goal);
   }
 
-  renderPath(path: PointModel[]): void {
+  getAffordableRoute(route: PathResult, availableMovement: number): PathResult {
+    const points = route.points.slice(0, 1);
+    let cost = 0;
+
+    for (let index = 1; index < route.points.length; index++) {
+      const nextTile = this.board.get(route.points[index].x, route.points[index].y);
+      if (!nextTile || cost + nextTile.movementCost > availableMovement) break;
+      cost += nextTile.movementCost;
+      points.push(route.points[index]);
+    }
+
+    return { points, cost };
+  }
+
+  renderPath(route: PathResult): void {
+    const path = route.points;
+    const availableMovement = this.hero?.movementPoints ?? 0;
     const container = this.querySelector("#board-container") as HTMLElement | null;
     if (!container) return;
 
@@ -172,9 +224,14 @@ export class BoardComponent extends GameComponent {
     overlay.style.pointerEvents = "none";
     overlay.style.zIndex = "10";
 
+    let accumulatedCost = 0;
     for (let i = 1; i < path.length; i++) {
       const prevPoint = path[i - 1];
       const currentPoint = path[i];
+      const currentTile = this.board.get(currentPoint.x, currentPoint.y);
+      if (!currentTile) break;
+      accumulatedCost += currentTile.movementCost;
+      const affordable = accumulatedCost <= availableMovement;
 
       const arrowTile = document.createElement("div");
       arrowTile.style.position = "absolute";
@@ -186,7 +243,7 @@ export class BoardComponent extends GameComponent {
       arrowTile.style.alignItems = "center";
       arrowTile.style.justifyContent = "center";
       arrowTile.style.fontSize = "calc(var(--tile-size) * 0.55)";
-      arrowTile.style.color = "#f9df84";
+      arrowTile.className = `route-arrow route-arrow--${affordable ? "valid" : "invalid"}`;
       arrowTile.style.fontFamily = "Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif";
       arrowTile.textContent = this.resolveDirection(prevPoint, currentPoint);
 
@@ -195,8 +252,19 @@ export class BoardComponent extends GameComponent {
 
     container.appendChild(overlay);
     this.arrowOverlay = overlay;
-    this.highlightPathTiles(path);
-    this.updatePathInfo(`Camino de ${Math.max(path.length - 1, 0)} pasos`);
+    this.highlightPathTiles(route);
+    if (route.cost <= availableMovement) {
+      this.updatePathInfo(
+        `Camino: ${Math.max(path.length - 1, 0)} pasos, costo ${this.formatCost(route.cost)}. ` +
+        `Movimiento disponible: ${this.formatCost(availableMovement)}.`
+      );
+    } else {
+      this.retainedMessageState = GameState.HeroSelected;
+      this.updatePathInfo(
+        `Destino: costo ${this.formatCost(route.cost)}; ${this.formatCost(availableMovement)} disponibles. ` +
+        `Se avanzará hasta la última casilla verde.`
+      );
+    }
   }
 
   clearPath(): void {
@@ -208,6 +276,8 @@ export class BoardComponent extends GameComponent {
     if (this.pathHighlightTiles.length > 0) {
       for (const tile of this.pathHighlightTiles) {
         tile.classList.remove("tile--path");
+        tile.classList.remove("tile--path-valid");
+        tile.classList.remove("tile--path-invalid");
       }
       this.pathHighlightTiles = [];
     }
@@ -244,39 +314,25 @@ export class BoardComponent extends GameComponent {
   }
 
   private initializeBoard(): void {
-    this.board.get(0, 0)!.emoji = "🌲";
-    this.board.get(1, 0)!.emoji = "🌲";
+    this.initializeRegions();
+    this.board.get(0, 0)!.setContent("🌲", "obstacle");
+    this.board.get(1, 0)!.setContent("🌲", "obstacle");
 
-    const castles = [
+    for (const castle of [
       { x: CASTLE_START_X, y: CASTLE_START_Y, id: CASTLE_GROUP_ID },
-      { x: BOARD_SIZE - CASTLE_SIZE - 1, y: BOARD_SIZE - CASTLE_SIZE - 1, id: "Castle_2" },
-    ];
-    for (const castle of castles) {
+      { x: 27, y: 27, id: "Castle_2" },
+    ]) {
       for (let y = castle.y; y < castle.y + CASTLE_SIZE; y++) {
         for (let x = castle.x; x < castle.x + CASTLE_SIZE; x++) {
-          const tile = this.board.get(x, y)!;
-          tile.emoji = CASTLE_EMOJI;
-          tile.groupId = castle.id;
+          this.board.get(x, y)!.setContent(CASTLE_EMOJI, "structure", castle.id);
         }
       }
     }
 
-    const lakes: [number, number][][] = [
-      [[10, 10], [10, 11], [11, 10], [11, 11]],
-      [[21, 5], [22, 5], [20, 6], [21, 6], [22, 6], [23, 6], [20, 7], [21, 7], [22, 7], [21, 8]],
-      [[27, 11], [28, 11], [26, 12], [27, 12], [28, 12], [29, 12], [27, 13], [28, 13]],
-      [[4, 20], [5, 20], [3, 21], [4, 21], [5, 21], [6, 21], [4, 22], [5, 22]],
-      [[18, 22], [19, 22], [17, 23], [18, 23], [19, 23], [20, 23], [18, 24], [19, 24]],
-    ];
-    for (const lake of lakes) {
-      for (const [x, y] of lake) {
-        this.board.get(x, y)!.type = TileTypes.WATER;
-      }
-    }
-
     const forestCenters: [number, number][] = [
-      [2, 2], [14, 3], [26, 4], [3, 15],
+      [2, 2], [13, 4], [28, 5], [3, 15],
       [15, 17], [26, 18], [7, 26], [19, 27],
+      [11, 11], [31, 14], [23, 9], [35, 3],
     ];
     const treeOffsets: [number, number][] = [
       [-2, 0], [-1, -1], [-1, 0], [-1, 1], [0, -2], [0, -1],
@@ -285,10 +341,113 @@ export class BoardComponent extends GameComponent {
     for (const [centerX, centerY] of forestCenters) {
       for (const [dx, dy] of treeOffsets) {
         const tile = this.board.get(centerX + dx, centerY + dy);
-        if (tile && !tile.emoji && tile.type !== TileTypes.WATER) {
-          tile.emoji = "🌲";
+        if (tile && !tile.emoji && tile.type !== TileTypes.SEA && tile.type !== TileTypes.LAVA) {
+          const tree = tile.type === TileTypes.SNOW ? "🌲" : "🌳";
+          tile.setContent(tree, "obstacle");
         }
       }
+    }
+
+    this.addObstacles([
+      [18, 2, "⛰️"], [19, 3, "🏔️"], [21, 2, "⛰️"], [28, 1, "🏔️"],
+      [39, 6, "🌋"], [40, 7, "🪨"], [42, 10, "🪨"], [35, 13, "🌋"],
+      [9, 32, "🌵"], [5, 35, "🪨"], [14, 31, "🌵"], [28, 34, "🪵"],
+      [21, 35, "🪨"], [32, 31, "🪵"],
+    ]);
+
+    this.addDecorations([
+      [3, 10, "🌼"], [4, 11, "🌼"], [9, 14, "🌿"], [12, 19, "🪨"],
+      [16, 24, "🌿"], [22, 15, "🌾"], [30, 21, "🌼"],
+      [13, 2, "❄️"], [24, 5, "❄️"], [3, 37, "🌾"], [11, 34, "🌵"],
+      [20, 37, "🌿"], [25, 32, "🪷"], [37, 5, "💨"], [41, 14, "🌋"],
+    ]);
+  }
+
+  private initializeRegions(): void {
+    const inEllipse = (
+      x: number,
+      y: number,
+      centerX: number,
+      centerY: number,
+      radiusX: number,
+      radiusY: number,
+    ): boolean =>
+      ((x - centerX) / radiusX) ** 2 + ((y - centerY) / radiusY) ** 2 <= 1;
+
+    for (const tile of this.board.flatten()) {
+      const { x, y } = tile;
+      tile.type = TileTypes.GRASS;
+
+      const coldOuter = inEllipse(x, y, 18, 0, 25, 12);
+      const coldCore = inEllipse(x, y, 18, -1, 22, 10);
+      if (coldOuter) tile.type = TileTypes.DIRT;
+      if (coldCore) tile.type = TileTypes.SNOW;
+
+      const desertOuter = inEllipse(x, y, 3, 40, 18, 13);
+      const desertCore = inEllipse(x, y, 2, 42, 14, 10);
+      if (desertOuter) tile.type = TileTypes.DIRT;
+      if (desertCore) tile.type = TileTypes.DESERT;
+
+      const swampOuter = inEllipse(x, y, 25, 37, 13, 10);
+      const swampCore = inEllipse(x, y, 25, 38, 10, 7.5);
+      if (swampOuter) tile.type = TileTypes.DIRT;
+      if (swampCore) tile.type = TileTypes.SWAMP;
+
+      const volcanicOuter = inEllipse(x, y, 39, 8, 12, 10.5);
+      const volcanicCore = inEllipse(x, y, 39, 8, 8.5, 7.5);
+      if (volcanicOuter) tile.type = TileTypes.DIRT;
+      if (volcanicCore) tile.type = TileTypes.LAVA;
+
+      const coastX = Math.round(
+        47 - Math.max(0, y - 7) * 0.42 + Math.sin(y * 0.7) * 1.25
+      );
+      if (x >= coastX) tile.type = TileTypes.SEA;
+    }
+
+    this.ensureGrassRegion(3, 3, 7, 10);
+    this.ensureGrassRegion(25, 25, 6, 7);
+    this.addTerrainCorridor(7, 9, 27, 31);
+  }
+
+  private ensureGrassRegion(
+    startX: number,
+    startY: number,
+    width: number,
+    height: number,
+  ): void {
+    for (let y = startY; y < startY + height; y++) {
+      for (let x = startX; x < startX + width; x++) {
+        const tile = this.board.get(x, y);
+        if (tile) tile.type = TileTypes.GRASS;
+      }
+    }
+  }
+
+  private addTerrainCorridor(startX: number, startY: number, endX: number, endY: number): void {
+    const steps = Math.max(Math.abs(endX - startX), Math.abs(endY - startY));
+    for (let index = 0; index <= steps; index++) {
+      const x = Math.round(startX + (endX - startX) * index / steps);
+      const y = Math.round(startY + (endY - startY) * index / steps);
+      for (let offsetY = -1; offsetY <= 1; offsetY++) {
+        for (let offsetX = -1; offsetX <= 1; offsetX++) {
+          const tile = this.board.get(x + offsetX, y + offsetY);
+          if (tile && tile.type !== TileTypes.SEA) tile.type = TileTypes.GRASS;
+        }
+      }
+    }
+  }
+
+  private addObstacles(items: Array<[number, number, string]>): void {
+    for (const [x, y, emoji] of items) {
+      const tile = this.board.get(x, y);
+      if (tile && tile.type !== TileTypes.SEA) tile.setContent(emoji, "obstacle");
+    }
+  }
+
+  private addDecorations(items: Array<[number, number, string]>): void {
+    for (const [x, y, emoji] of items) {
+      const tile = this.board.get(x, y);
+      if (tile && tile.type !== TileTypes.SEA && !tile.emoji) tile.setContent(emoji, "decoration");
     }
   }
 
@@ -359,6 +518,28 @@ export class BoardComponent extends GameComponent {
         div.dataset.tileX = tile.x.toString();
         div.dataset.tileY = tile.y.toString();
         div.dataset.terrain = tile.type.name;
+        div.dataset.terrainLabel = tile.type.label;
+        div.dataset.movementCost = String(tile.type.movementCost);
+        div.dataset.requiresBoat = String(tile.type.requiresBoat);
+        div.dataset.transitable = String(tile.transitable);
+        div.dataset.contentKind = tile.contentKind;
+
+        this.applyTerrainBoundaryClasses(div, tile);
+
+        if (tile.type === TileTypes.SEA) {
+          const north = this.board.get(tile.x, tile.y - 1)?.type === TileTypes.SEA;
+          const south = this.board.get(tile.x, tile.y + 1)?.type === TileTypes.SEA;
+          const west = this.board.get(tile.x - 1, tile.y)?.type === TileTypes.SEA;
+          const east = this.board.get(tile.x + 1, tile.y)?.type === TileTypes.SEA;
+          if (!north) div.classList.add("sea--north");
+          if (!south) div.classList.add("sea--south");
+          if (!west) div.classList.add("sea--west");
+          if (!east) div.classList.add("sea--east");
+          if (!north && !west) div.classList.add("sea--northwest");
+          if (!north && !east) div.classList.add("sea--northeast");
+          if (!south && !west) div.classList.add("sea--southwest");
+          if (!south && !east) div.classList.add("sea--southeast");
+        }
 
         if (!tile.groupId && tile.emoji) {
           div.textContent = tile.emoji;
@@ -410,6 +591,50 @@ export class BoardComponent extends GameComponent {
     });
 
     this.renderHero(container);
+  }
+
+  private applyTerrainBoundaryClasses(element: HTMLElement, tile: TileModel): void {
+    const north = this.board.get(tile.x, tile.y - 1);
+    const south = this.board.get(tile.x, tile.y + 1);
+    const west = this.board.get(tile.x - 1, tile.y);
+    const east = this.board.get(tile.x + 1, tile.y);
+    const northDiffers = !!north && north.type !== tile.type;
+    const southDiffers = !!south && south.type !== tile.type;
+    const westDiffers = !!west && west.type !== tile.type;
+    const eastDiffers = !!east && east.type !== tile.type;
+
+    if (northDiffers) element.classList.add("terrain-edge--north");
+    if (southDiffers) element.classList.add("terrain-edge--south");
+    if (westDiffers) element.classList.add("terrain-edge--west");
+    if (eastDiffers) element.classList.add("terrain-edge--east");
+
+    const dominates = (neighbor: TileModel): boolean =>
+      this.terrainPriority(tile.type.name) >= this.terrainPriority(neighbor.type.name);
+    if (northDiffers && westDiffers && north && west && dominates(north) && dominates(west)) {
+      element.classList.add("terrain-corner--northwest");
+    }
+    if (northDiffers && eastDiffers && north && east && dominates(north) && dominates(east)) {
+      element.classList.add("terrain-corner--northeast");
+    }
+    if (southDiffers && westDiffers && south && west && dominates(south) && dominates(west)) {
+      element.classList.add("terrain-corner--southwest");
+    }
+    if (southDiffers && eastDiffers && south && east && dominates(south) && dominates(east)) {
+      element.classList.add("terrain-corner--southeast");
+    }
+  }
+
+  private terrainPriority(terrain: string): number {
+    const priorities: Record<string, number> = {
+      grass: 1,
+      dirt: 2,
+      desert: 3,
+      swamp: 4,
+      snow: 5,
+      lava: 6,
+      sea: 7,
+    };
+    return priorities[terrain] ?? 0;
   }
 
   private renderHero(container: HTMLElement): void {
@@ -467,7 +692,8 @@ export class BoardComponent extends GameComponent {
     this.heroElement.style.top = `${this.hero.position.y * 100 / this.board.height}%`;
   }
 
-  async animateHeroMovement(path: PointModel[]): Promise<void> {
+  async animateHeroMovement(route: PathResult): Promise<void> {
+    const path = route.points;
     if (!this.hero || path.length < 2 || this.heroIsMoving) {
       return;
     }
@@ -488,7 +714,16 @@ export class BoardComponent extends GameComponent {
 
     for (let i = 1; i < path.length; i++) {
       const nextPoint = path[i];
-      this.hero.position = { x: nextPoint.x, y: nextPoint.y };
+      const nextTile = this.board.get(nextPoint.x, nextPoint.y);
+      if (!nextTile || !this.hero.canSpend(nextTile.movementCost)) {
+        this.heroIsMoving = false;
+        this.heroElement.classList.remove("board__hero--moving");
+        this.heroElement.style.pointerEvents = "auto";
+        this.updatePathInfo("El movimiento se interrumpió: el siguiente paso ya no está disponible.");
+        return;
+      }
+      this.hero.spend(nextTile.movementCost);
+      this.hero.moveTo({ x: nextPoint.x, y: nextPoint.y });
       this.updateHeroElementPosition();
       this.removeVisitedHighlight(path[i - 1]);
       this.notifyView();
@@ -500,13 +735,18 @@ export class BoardComponent extends GameComponent {
     this.heroIsMoving = false;
     const last = path[path.length - 1];
     this.retainedMessageState = GameState.Waiting;
-    this.updatePathInfo(`Héroe llegó a (${last.x}, ${last.y}).`);
+    this.updatePathInfo(
+      `Héroe llegó a (${last.x}, ${last.y}). Costo ${this.formatCost(route.cost)}; ` +
+      `quedan ${this.formatCost(this.hero.movementPoints)} puntos.`
+    );
   }
 
   private removeVisitedHighlight(point: PointModel): void {
     const tileElement = this.findTileElement(point.x, point.y);
     if (tileElement) {
       tileElement.classList.remove("tile--path");
+      tileElement.classList.remove("tile--path-valid");
+      tileElement.classList.remove("tile--path-invalid");
     }
     this.pathHighlightTiles = this.pathHighlightTiles.filter((tile) => tile !== tileElement);
   }
@@ -515,12 +755,21 @@ export class BoardComponent extends GameComponent {
     return new Promise((resolve) => window.setTimeout(resolve, ms));
   }
 
-  private highlightPathTiles(path: PointModel[]): void {
+  private highlightPathTiles(route: PathResult): void {
     this.pathHighlightTiles = [];
-    for (const point of path) {
+    const availableMovement = this.hero?.movementPoints ?? 0;
+    let accumulatedCost = 0;
+    for (let index = 0; index < route.points.length; index++) {
+      const point = route.points[index];
+      if (index > 0) {
+        accumulatedCost += this.board.get(point.x, point.y)?.movementCost ?? Infinity;
+      }
       const tileElement = this.findTileElement(point.x, point.y);
       if (tileElement) {
         tileElement.classList.add("tile--path");
+        tileElement.classList.add(
+          accumulatedCost <= availableMovement ? "tile--path-valid" : "tile--path-invalid"
+        );
         this.pathHighlightTiles.push(tileElement);
       }
     }
@@ -556,6 +805,10 @@ export class BoardComponent extends GameComponent {
 
   private notifyView(): void {
     this.dispatchEvent(new Event("adventure-update"));
+  }
+
+  private formatCost(cost: number): string {
+    return Number.isInteger(cost) ? String(cost) : cost.toFixed(1);
   }
 
   private findTileElement(x: number, y: number): HTMLElement | null {

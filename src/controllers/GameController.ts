@@ -47,6 +47,15 @@ export class GameController {
     return this.selectedHero?.id === heroId;
   }
 
+  startNextTurn(): void {
+    if (this.movementPromise) return;
+    this.boardComponent?.beginInteraction();
+    this.selectedHero = null;
+    this.state = GameState.Waiting;
+    this.boardComponent?.startNextTurn();
+    this.broadcastState();
+  }
+
   selectHero(hero: Hero): void {
     if (this.movementPromise) return;
 
@@ -101,12 +110,12 @@ export class GameController {
     const start: PointModel = { x: this.selectedHero.position.x, y: this.selectedHero.position.y };
     const goal = { x: payload.tile.x, y: payload.tile.y };
 
-    const path = component.calculatePath(start, goal);
+    const route = component.calculatePath(start, goal);
 
     component.clearTileSelection();
     component.handleTileSelection(payload.tile);
 
-    if (!path || path.length < 2) {
+    if (!route || route.points.length < 2) {
       component.clearPath();
       component.showNoPath(start, goal);
       this.state = GameState.HeroSelected;
@@ -114,12 +123,20 @@ export class GameController {
       return;
     }
 
-    component.renderPath(path);
+    component.renderPath(route);
+    const affordableRoute = component.getAffordableRoute(route, this.selectedHero.movementPoints);
+    if (affordableRoute.points.length < 2) {
+      component.showInsufficientMovement(route.cost, this.selectedHero.movementPoints);
+      this.state = GameState.HeroSelected;
+      this.broadcastState();
+      return;
+    }
+
     this.state = GameState.HeroMoving;
     this.broadcastState();
 
     try {
-      this.movementPromise = component.animateHeroMovement(path);
+      this.movementPromise = component.animateHeroMovement(affordableRoute);
       await this.movementPromise;
     } finally {
       this.movementPromise = null;

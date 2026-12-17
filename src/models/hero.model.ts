@@ -6,6 +6,7 @@ export class Hero {
   emoji: string;
   position: PointModel;
   movementPoints: number;
+  readonly movementPointsPerTurn: number;
 
   constructor({
     id,
@@ -25,6 +26,7 @@ export class Hero {
     this.emoji = emoji;
     this.position = position;
     this.movementPoints = movementPoints;
+    this.movementPointsPerTurn = movementPoints;
   }
 
   moveTo(position: PointModel): void {
@@ -43,5 +45,9 @@ export class Hero {
   refill(points: number): void {
     if (points < 0) return;
     this.movementPoints += points;
+  }
+
+  startNextTurn(): void {
+    this.movementPoints = this.movementPointsPerTurn;
   }
 }
