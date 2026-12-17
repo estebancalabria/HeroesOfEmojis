@@ -20,7 +20,8 @@ const CASTLE_START_Y = 5;
 const CASTLE_SIZE = 4;
 const CASTLE_EMOJI = "🏰";
 const HERO_TAG_NAME = "hero-component";
-const UI_VERSION = "2026-08-15.3";
+const HERO_STEP_DURATION_MS = 500;
+const UI_VERSION = "2026-08-15.4";
 
 export class BoardComponent extends GameComponent {
   private board: BoardModel;
@@ -31,6 +32,7 @@ export class BoardComponent extends GameComponent {
   private hitboxOverlay: HTMLElement | null = null;
   private hero: Hero | null = null;
   private heroElement: HeroComponent | null = null;
+  private heroIsMoving = false;
 
   constructor() {
     super();
@@ -147,6 +149,8 @@ export class BoardComponent extends GameComponent {
       this.updatePathInfo("Selecciona un héroe para trazar camino.");
     } else if (state === GameState.HeroSelected) {
       this.updatePathInfo("Selecciona un destino para el héroe.");
+    } else if (state === GameState.HeroMoving) {
+      this.updatePathInfo("El héroe está avanzando...");
     }
   }
 
@@ -265,6 +269,19 @@ export class BoardComponent extends GameComponent {
           border: 2px dashed rgba(255, 215, 0, 0.8);
           pointer-events: none;
           box-sizing: border-box;
+        }
+        .board__hero--moving {
+          animation: hero-pulse 0.8s ease-in-out infinite alternate;
+        }
+        @keyframes hero-pulse {
+          from {
+            transform: scale(1);
+            filter: drop-shadow(0 0 6px rgba(255, 215, 0, 0.4));
+          }
+          to {
+            transform: scale(1.1);
+            filter: drop-shadow(0 0 12px rgba(255, 215, 0, 0.8));
+          }
         }
       </style>
     `;
@@ -386,8 +403,7 @@ export class BoardComponent extends GameComponent {
 
     this.heroElement.style.width = `${TILE_SIZE}px`;
     this.heroElement.style.height = `${TILE_SIZE}px`;
-    this.heroElement.style.left = `${this.hero.position.x * TILE_SIZE}px`;
-    this.heroElement.style.top = `${this.hero.position.y * TILE_SIZE}px`;
+    this.updateHeroElementPosition();
 
     if (!this.heroElement.isConnected) {
       container.appendChild(this.heroElement);
@@ -421,6 +437,60 @@ export class BoardComponent extends GameComponent {
       .catch(() => {
         // ignored: si falla la definición del custom element, dejamos el emoji plano.
       });
+  }
+
+  private updateHeroElementPosition(): void {
+    if (!this.hero || !this.heroElement) {
+      return;
+    }
+    this.heroElement.style.left = `${this.hero.position.x * TILE_SIZE}px`;
+    this.heroElement.style.top = `${this.hero.position.y * TILE_SIZE}px`;
+  }
+
+  async animateHeroMovement(path: PointModel[]): Promise<void> {
+    if (!this.hero || path.length < 2 || this.heroIsMoving) {
+      return;
+    }
+
+    const container = this.querySelector("#board-container") as HTMLElement | null;
+    if (!container) {
+      return;
+    }
+
+    this.renderHero(container);
+    if (!this.heroElement) {
+      return;
+    }
+
+    this.heroIsMoving = true;
+    this.heroElement.style.pointerEvents = "none";
+    this.heroElement.classList.add("board__hero--moving");
+
+    for (let i = 1; i < path.length; i++) {
+      const nextPoint = path[i];
+      this.hero.position = { x: nextPoint.x, y: nextPoint.y };
+      this.updateHeroElementPosition();
+      this.removeVisitedHighlight(path[i - 1]);
+      await this.wait(HERO_STEP_DURATION_MS);
+    }
+
+    this.heroElement.classList.remove("board__hero--moving");
+    this.heroElement.style.pointerEvents = "auto";
+    this.heroIsMoving = false;
+    const last = path[path.length - 1];
+    this.updatePathInfo(`Héroe llegó a (${last.x}, ${last.y}).`);
+  }
+
+  private removeVisitedHighlight(point: PointModel): void {
+    const tileElement = this.findTileElement(point.x, point.y);
+    if (tileElement) {
+      tileElement.classList.remove("tile--path");
+    }
+    this.pathHighlightTiles = this.pathHighlightTiles.filter((tile) => tile !== tileElement);
+  }
+
+  private wait(ms: number): Promise<void> {
+    return new Promise((resolve) => window.setTimeout(resolve, ms));
   }
 
   private highlightPathTiles(path: PointModel[]): void {

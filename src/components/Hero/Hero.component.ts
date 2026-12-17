@@ -1,5 +1,5 @@
 import { GameComponent } from "../GameComponent.js";
-import type { GameState } from "../../models/game-state.model.js";
+import { GameState } from "../../models/game-state.model.js";
 import type { Hero } from "../../models/hero.model.js";
 
 export type HeroClickPayload = {
@@ -20,7 +20,7 @@ export class HeroComponent extends GameComponent {
     this.style.cursor = "pointer";
     this.style.userSelect = "none";
     this.style.fontFamily = "Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif";
-    this.style.transition = "transform 0.1s ease, filter 0.1s ease";
+    this.style.transition = "transform 0.1s ease, filter 0.1s ease, left 0.5s linear, top 0.5s linear";
     this.style.fontSize = "28px";
     this.renderHero();
   }
@@ -31,12 +31,21 @@ export class HeroComponent extends GameComponent {
     this.updateGameState(this.controller.getState());
   }
 
-  updateGameState(_state: GameState): void {
+  updateGameState(state: GameState): void {
     if (!this.hero) return;
     const isSelected = this.controller.isHeroSelected(this.hero.id);
+    const isMoving = state === GameState.HeroMoving && isSelected;
+
     this.style.outline = isSelected ? "2px solid #ffd700" : "";
     this.style.outlineOffset = isSelected ? "-2px" : "";
     this.style.filter = isSelected ? "drop-shadow(0 0 6px rgba(255, 215, 0, 0.6))" : "";
+    this.style.pointerEvents = isMoving ? "none" : "auto";
+    this.style.cursor = isMoving ? "default" : "pointer";
+    if (isMoving) {
+      this.classList.add("board__hero--moving");
+    } else {
+      this.classList.remove("board__hero--moving");
+    }
   }
 
   getHeroId(): string | null {

@@ -1,6 +1,7 @@
 export enum GameState {
   Waiting = 'Waiting',
   HeroSelected = 'HeroSelected',
+  HeroMoving = 'HeroMoving',
   PathShown = 'PathShown',
 }
 

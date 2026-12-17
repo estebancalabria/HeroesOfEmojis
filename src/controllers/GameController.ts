@@ -10,6 +10,7 @@ export class GameController {
   private selectedHero: Hero | null = null;
   private readonly components = new Set<GameComponent>();
   private boardComponent: BoardComponent | null = null;
+  private movementPromise: Promise<void> | null = null;
 
   getState(): GameState {
     return this.state;
@@ -47,8 +48,12 @@ export class GameController {
   }
 
   click(gameState: GameState, component: GameComponent, payload?: unknown): void {
+    if (this.movementPromise) {
+      return;
+    }
+
     if (component instanceof BoardComponent) {
-      this.handleBoardClick(component, payload as TileClickPayload | undefined);
+      void this.handleBoardClick(component, payload as TileClickPayload | undefined);
       return;
     }
 
@@ -57,7 +62,10 @@ export class GameController {
     }
   }
 
-  private handleBoardClick(component: BoardComponent, payload?: TileClickPayload): void {
+  private async handleBoardClick(
+    component: BoardComponent,
+    payload?: TileClickPayload
+  ): Promise<void> {
     if (!payload || payload.kind !== "tile") {
       return;
     }
@@ -70,6 +78,10 @@ export class GameController {
       return;
     }
 
+    if (this.movementPromise) {
+      return;
+    }
+
     const start: PointModel = { x: this.selectedHero.position.x, y: this.selectedHero.position.y };
     const goal = { x: payload.tile.x, y: payload.tile.y };
 
@@ -78,16 +90,29 @@ export class GameController {
     component.clearTileSelection();
     component.handleTileSelection(payload.tile);
 
-    if (path && path.length > 0) {
-      component.renderPath(path);
-      this.state = GameState.PathShown;
-    } else {
+    if (!path || path.length < 2) {
       component.clearPath();
       component.showNoPath(start, goal);
       this.state = GameState.HeroSelected;
+      this.broadcastState();
+      return;
     }
 
+    component.renderPath(path);
+    this.state = GameState.HeroMoving;
     this.broadcastState();
+
+    try {
+      this.movementPromise = component.animateHeroMovement(path);
+      await this.movementPromise;
+    } finally {
+      this.movementPromise = null;
+      component.clearPath();
+      component.clearTileSelection();
+      this.selectedHero = null;
+      this.state = GameState.Waiting;
+      this.broadcastState();
+    }
   }
 
   private handleHeroClick(component: HeroComponent, payload?: HeroClickPayload): void {
