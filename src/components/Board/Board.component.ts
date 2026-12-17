@@ -13,7 +13,28 @@ export type TileClickPayload = {
   tile: TileModel;
 };
 
-const TILE_SIZE = 38;
+export type BoardView = {
+  width: number;
+  height: number;
+  tileSize: number;
+  tiles: ReadonlyArray<{
+    x: number;
+    y: number;
+    type: string;
+    color: string;
+    emoji: string | null;
+    groupId: string | null;
+  }>;
+  hero: { id: string; name: string; emoji: string; x: number; y: number; movementPoints: number } | null;
+  heroSelected: boolean;
+  state: GameState;
+  message: string;
+  version: string;
+};
+
+const MIN_TILE_SIZE = 32;
+const VISIBLE_TILES = 24;
+const BOARD_SIZE = 32;
 const CASTLE_GROUP_ID = "Player_1_Castle";
 const CASTLE_START_X = 5;
 const CASTLE_START_Y = 5;
@@ -28,15 +49,18 @@ export class BoardComponent extends GameComponent {
   private arrowOverlay: HTMLElement | null = null;
   private selectionElement: HTMLElement | null = null;
   private pathHighlightTiles: HTMLElement[] = [];
-  private pathInfoElement: HTMLElement | null = null;
-  private hitboxOverlay: HTMLElement | null = null;
   private hero: Hero | null = null;
   private heroElement: HeroComponent | null = null;
   private heroIsMoving = false;
+  private tileSize = MIN_TILE_SIZE;
+  private hasSized = false;
+  private message = "Selecciona un héroe para trazar camino.";
+  private retainedMessageState: GameState | null = null;
+  private resizeObserver: ResizeObserver | null = null;
 
   constructor() {
     super();
-    this.board = new BoardModel(20, 20);
+    this.board = new BoardModel(BOARD_SIZE, BOARD_SIZE);
     this.initializeBoard();
     this.initializeHero();
   }
@@ -45,14 +69,63 @@ export class BoardComponent extends GameComponent {
     super.connectedCallback();
     this.render();
 
-    this.pathInfoElement = this.querySelector("#path-info") as HTMLElement | null;
-
     const wrapper = this.querySelector("#board-wrapper") as HTMLElement | null;
     if (wrapper) {
       enableDragScroll(wrapper);
+      this.resizeObserver = new ResizeObserver(() => this.resizeBoard());
+      this.resizeObserver.observe(wrapper);
+      this.resizeBoard();
     }
 
     this.updateGameState(this.controller.getState());
+  }
+
+  disconnectedCallback(): void {
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    this.dispatchEvent(new Event("adventure-detach"));
+    super.disconnectedCallback();
+  }
+
+  getView(): BoardView {
+    const hero = this.hero;
+    return {
+      width: this.board.width,
+      height: this.board.height,
+      tileSize: this.tileSize,
+      tiles: this.board.flatten().map(tile => ({
+        x: tile.x,
+        y: tile.y,
+        type: tile.type.name,
+        color: tile.color,
+        emoji: tile.emoji ?? null,
+        groupId: tile.groupId ?? null,
+      })),
+      hero: hero ? {
+        id: hero.id,
+        name: hero.name,
+        emoji: hero.emoji,
+        x: hero.position.x,
+        y: hero.position.y,
+        movementPoints: hero.movementPoints,
+      } : null,
+      heroSelected: hero ? this.controller.isHeroSelected(hero.id) : false,
+      state: this.controller.getState(),
+      message: this.message,
+      version: UI_VERSION,
+    };
+  }
+
+  getViewport(): HTMLElement | null {
+    return this.querySelector("#board-wrapper");
+  }
+
+  selectHeroFromPanel(): void {
+    if (this.hero) this.controller.selectHero(this.hero);
+  }
+
+  beginInteraction(): void {
+    this.retainedMessageState = null;
   }
 
   handleTileSelection(tile: TileModel): void {
@@ -66,6 +139,7 @@ export class BoardComponent extends GameComponent {
   }
 
   showNoPath(start: PointModel, goal: PointModel): void {
+    this.retainedMessageState = GameState.HeroSelected;
     this.updatePathInfo(`Sin camino desde (${start.x}, ${start.y}) a (${goal.x}, ${goal.y}).`);
   }
 
@@ -104,15 +178,15 @@ export class BoardComponent extends GameComponent {
 
       const arrowTile = document.createElement("div");
       arrowTile.style.position = "absolute";
-      arrowTile.style.width = `${TILE_SIZE}px`;
-      arrowTile.style.height = `${TILE_SIZE}px`;
-      arrowTile.style.left = `${prevPoint.x * TILE_SIZE}px`;
-      arrowTile.style.top = `${prevPoint.y * TILE_SIZE}px`;
+      arrowTile.style.width = `${100 / this.board.width}%`;
+      arrowTile.style.height = `${100 / this.board.height}%`;
+      arrowTile.style.left = `${prevPoint.x * 100 / this.board.width}%`;
+      arrowTile.style.top = `${prevPoint.y * 100 / this.board.height}%`;
       arrowTile.style.display = "flex";
       arrowTile.style.alignItems = "center";
       arrowTile.style.justifyContent = "center";
-      arrowTile.style.fontSize = "24px";
-      arrowTile.style.color = "rgba(0, 0, 255, 0.7)";
+      arrowTile.style.fontSize = "calc(var(--tile-size) * 0.55)";
+      arrowTile.style.color = "#f9df84";
       arrowTile.style.fontFamily = "Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif";
       arrowTile.textContent = this.resolveDirection(prevPoint, currentPoint);
 
@@ -140,18 +214,17 @@ export class BoardComponent extends GameComponent {
   }
 
   updateGameState(state: GameState): void {
-    const stateElement = this.querySelector("#game-state") as HTMLElement | null;
-    if (stateElement) {
-      stateElement.textContent = state;
+    if (this.retainedMessageState !== state) {
+      this.retainedMessageState = null;
+      if (state === GameState.Waiting) {
+        this.message = "Selecciona un héroe para trazar camino.";
+      } else if (state === GameState.HeroSelected) {
+        this.message = "Selecciona un destino para el héroe.";
+      } else if (state === GameState.HeroMoving) {
+        this.message = "El héroe está avanzando...";
+      }
     }
-
-    if (state === GameState.Waiting) {
-      this.updatePathInfo("Selecciona un héroe para trazar camino.");
-    } else if (state === GameState.HeroSelected) {
-      this.updatePathInfo("Selecciona un destino para el héroe.");
-    } else if (state === GameState.HeroMoving) {
-      this.updatePathInfo("El héroe está avanzando...");
-    }
+    this.notifyView();
   }
 
   protected createClickPayload(event: Event): TileClickPayload | undefined {
@@ -174,25 +247,48 @@ export class BoardComponent extends GameComponent {
     this.board.get(0, 0)!.emoji = "🌲";
     this.board.get(1, 0)!.emoji = "🌲";
 
-    for (let y = CASTLE_START_Y; y < CASTLE_START_Y + CASTLE_SIZE; y++) {
-      for (let x = CASTLE_START_X; x < CASTLE_START_X + CASTLE_SIZE; x++) {
-        const tile = this.board.get(x, y);
-        if (tile) {
+    const castles = [
+      { x: CASTLE_START_X, y: CASTLE_START_Y, id: CASTLE_GROUP_ID },
+      { x: BOARD_SIZE - CASTLE_SIZE - 1, y: BOARD_SIZE - CASTLE_SIZE - 1, id: "Castle_2" },
+    ];
+    for (const castle of castles) {
+      for (let y = castle.y; y < castle.y + CASTLE_SIZE; y++) {
+        for (let x = castle.x; x < castle.x + CASTLE_SIZE; x++) {
+          const tile = this.board.get(x, y)!;
           tile.emoji = CASTLE_EMOJI;
-          tile.groupId = CASTLE_GROUP_ID;
+          tile.groupId = castle.id;
         }
       }
     }
 
-    const waterTiles: [number, number][] = [
-      [10, 10],
-      [10, 11],
-      [11, 10],
-      [11, 11],
+    const lakes: [number, number][][] = [
+      [[10, 10], [10, 11], [11, 10], [11, 11]],
+      [[21, 5], [22, 5], [20, 6], [21, 6], [22, 6], [23, 6], [20, 7], [21, 7], [22, 7], [21, 8]],
+      [[27, 11], [28, 11], [26, 12], [27, 12], [28, 12], [29, 12], [27, 13], [28, 13]],
+      [[4, 20], [5, 20], [3, 21], [4, 21], [5, 21], [6, 21], [4, 22], [5, 22]],
+      [[18, 22], [19, 22], [17, 23], [18, 23], [19, 23], [20, 23], [18, 24], [19, 24]],
     ];
-    for (const [x, y] of waterTiles) {
-      const t = this.board.get(x, y)!;
-      t.type = TileTypes.WATER;
+    for (const lake of lakes) {
+      for (const [x, y] of lake) {
+        this.board.get(x, y)!.type = TileTypes.WATER;
+      }
+    }
+
+    const forestCenters: [number, number][] = [
+      [2, 2], [14, 3], [26, 4], [3, 15],
+      [15, 17], [26, 18], [7, 26], [19, 27],
+    ];
+    const treeOffsets: [number, number][] = [
+      [-2, 0], [-1, -1], [-1, 0], [-1, 1], [0, -2], [0, -1],
+      [0, 0], [0, 1], [1, -1], [1, 0], [1, 1], [2, 0],
+    ];
+    for (const [centerX, centerY] of forestCenters) {
+      for (const [dx, dy] of treeOffsets) {
+        const tile = this.board.get(centerX + dx, centerY + dy);
+        if (tile && !tile.emoji && tile.type !== TileTypes.WATER) {
+          tile.emoji = "🌲";
+        }
+      }
     }
   }
 
@@ -210,83 +306,10 @@ export class BoardComponent extends GameComponent {
 
   private render(): void {
     this.innerHTML = `
-      <div id="board-wrapper" style="
-          width:100%;
-          height:100%;
-          overflow:auto;
-          position:relative;
-          scrollbar-width: thin;
-          scrollbar-color: green transparent;
-          cursor: grab;
-        ">
-          <div id="board-container" style="
-            position: relative;
-            display: grid;
-            grid-template-columns: repeat(${this.board.width}, ${TILE_SIZE}px);
-            gap: 0px;
-            background: #181a1f;
-          ">
-          </div>
+      <div id="board-wrapper" aria-label="Mapa de aventuras">
+        <div id="board-container"></div>
       </div>
-      <div class="board-status" style="
-        margin-top: 12px;
-        font-family: sans-serif;
-        font-size: 14px;
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-      ">
-        <div id="board-version">Versión: ${UI_VERSION}</div>
-        <div>Estado: <span id="game-state">${this.controller.getState()}</span></div>
-        <div id="path-info">Selecciona un héroe para trazar camino.</div>
-      </div>
-      <style>
-        .tile {
-          width: ${TILE_SIZE}px;
-          height: ${TILE_SIZE}px;
-          display: grid;
-          place-items: center;
-          font-size: 20px;
-          border-radius: 0px;
-          user-select: none;
-          transition: transform 0.1s ease, filter 0.1s ease;
-          position: relative;
-        }
-        .tile:hover {
-          transform: scale(1.05);
-          filter: brightness(1.2);
-          outline: 1px solid rgba(255, 255, 255, 0.4);
-        }
-        .tile--path::after {
-          content: "";
-          position: absolute;
-          inset: 4px;
-          background: rgba(0, 0, 255, 0.18);
-          border-radius: 4px;
-        }
-        .board__hitbox {
-          position: absolute;
-          border: 2px dashed rgba(255, 215, 0, 0.8);
-          pointer-events: none;
-          box-sizing: border-box;
-        }
-        .board__hero--moving {
-          animation: hero-pulse 0.8s ease-in-out infinite alternate;
-        }
-        @keyframes hero-pulse {
-          from {
-            transform: scale(1);
-            filter: drop-shadow(0 0 6px rgba(255, 215, 0, 0.4));
-          }
-          to {
-            transform: scale(1.1);
-            filter: drop-shadow(0 0 12px rgba(255, 215, 0, 0.8));
-          }
-        }
-      </style>
     `;
-
-    this.pathInfoElement = this.querySelector("#path-info") as HTMLElement | null;
     this.renderBoard();
   }
 
@@ -295,16 +318,11 @@ export class BoardComponent extends GameComponent {
     if (!container) return;
 
     container.innerHTML = "";
-    container.style.gridTemplateColumns = `repeat(${this.board.width}, ${TILE_SIZE}px)`;
+    container.style.gridTemplateColumns = `repeat(${this.board.width}, var(--tile-size))`;
     container.style.position = "relative";
 
     this.clearPath();
     this.selectionElement = null;
-    if (this.hitboxOverlay) {
-      this.hitboxOverlay.remove();
-      this.hitboxOverlay = null;
-    }
-
     const groups = new Map<
       string,
       { tiles: TileModel[]; min_x: number; max_x: number; min_y: number; max_y: number }
@@ -336,9 +354,11 @@ export class BoardComponent extends GameComponent {
       for (const tile of row) {
         const div = document.createElement("div");
         div.className = "tile";
-        div.style.backgroundColor = tile.color;
+        div.classList.add(`tile--${tile.type.name}`);
+        div.dataset.variation = String((tile.x * 17 + tile.y * 31) % 4);
         div.dataset.tileX = tile.x.toString();
         div.dataset.tileY = tile.y.toString();
+        div.dataset.terrain = tile.type.name;
 
         if (!tile.groupId && tile.emoji) {
           div.textContent = tile.emoji;
@@ -348,45 +368,44 @@ export class BoardComponent extends GameComponent {
       }
     }
 
-    groups.forEach((groupData, groupId) => {
+    groups.forEach(groupData => {
       const firstEmoji = groupData.tiles[0].emoji;
       if (firstEmoji) {
         const groupDiv = document.createElement("div");
         groupDiv.textContent = firstEmoji;
-        const width = (groupData.max_x - groupData.min_x + 1) * TILE_SIZE;
-        const height = (groupData.max_y - groupData.min_y + 1) * TILE_SIZE;
-        const left = groupData.min_x * TILE_SIZE;
-        const top = groupData.min_y * TILE_SIZE;
+        const width = (groupData.max_x - groupData.min_x + 1) * 100 / this.board.width;
+        const height = (groupData.max_y - groupData.min_y + 1) * 100 / this.board.height;
+        const left = groupData.min_x * 100 / this.board.width;
+        const top = groupData.min_y * 100 / this.board.height;
         groupDiv.style.position = "absolute";
-        groupDiv.style.left = `${left}px`;
-        groupDiv.style.top = `${top}px`;
-        groupDiv.style.width = `${width}px`;
-        groupDiv.style.height = `${height}px`;
+        groupDiv.style.left = `${left}%`;
+        groupDiv.style.top = `${top}%`;
+        groupDiv.style.width = `${width}%`;
+        groupDiv.style.height = `${height}%`;
         groupDiv.style.display = "flex";
         groupDiv.style.alignItems = "center";
         groupDiv.style.justifyContent = "center";
-        groupDiv.style.fontSize = `${Math.min(width, height)}px`;
-        groupDiv.style.lineHeight = `${height}px`;
+        groupDiv.style.fontSize = `calc(var(--tile-size) * ${Math.min(groupData.max_x - groupData.min_x + 1, groupData.max_y - groupData.min_y + 1)})`;
+        groupDiv.style.lineHeight = "1";
         groupDiv.style.margin = "0";
         groupDiv.style.overflow = "hidden";
         groupDiv.style.pointerEvents = "none";
         container.appendChild(groupDiv);
       }
-      if (groupId === CASTLE_GROUP_ID) {
+      if (firstEmoji === CASTLE_EMOJI) {
         const spanX = groupData.max_x - groupData.min_x + 1;
         const spanY = groupData.max_y - groupData.min_y + 1;
-        const left = groupData.min_x * TILE_SIZE;
-        const top = groupData.min_y * TILE_SIZE;
-        const width = spanX * TILE_SIZE;
-        const height = spanY * TILE_SIZE;
+        const left = groupData.min_x * 100 / this.board.width;
+        const top = groupData.min_y * 100 / this.board.height;
+        const width = spanX * 100 / this.board.width;
+        const height = spanY * 100 / this.board.height;
         const hitbox = document.createElement("div");
         hitbox.className = "board__hitbox";
-        hitbox.style.left = `${left}px`;
-        hitbox.style.top = `${top}px`;
-        hitbox.style.width = `${width}px`;
-        hitbox.style.height = `${height}px`;
+        hitbox.style.left = `${left}%`;
+        hitbox.style.top = `${top}%`;
+        hitbox.style.width = `${width}%`;
+        hitbox.style.height = `${height}%`;
         container.appendChild(hitbox);
-        this.hitboxOverlay = hitbox;
       }
     });
 
@@ -401,14 +420,15 @@ export class BoardComponent extends GameComponent {
       this.heroElement.style.zIndex = "20";
     }
 
-    this.heroElement.style.width = `${TILE_SIZE}px`;
-    this.heroElement.style.height = `${TILE_SIZE}px`;
+    this.heroElement.style.width = `${100 / this.board.width}%`;
+    this.heroElement.style.height = `${100 / this.board.height}%`;
     this.updateHeroElementPosition();
 
     if (!this.heroElement.isConnected) {
       container.appendChild(this.heroElement);
     }
 
+    this.heroElement.style.fontSize = "calc(var(--tile-size) * 0.74)";
     this.applyHeroData();
   }
 
@@ -443,8 +463,8 @@ export class BoardComponent extends GameComponent {
     if (!this.hero || !this.heroElement) {
       return;
     }
-    this.heroElement.style.left = `${this.hero.position.x * TILE_SIZE}px`;
-    this.heroElement.style.top = `${this.hero.position.y * TILE_SIZE}px`;
+    this.heroElement.style.left = `${this.hero.position.x * 100 / this.board.width}%`;
+    this.heroElement.style.top = `${this.hero.position.y * 100 / this.board.height}%`;
   }
 
   async animateHeroMovement(path: PointModel[]): Promise<void> {
@@ -471,6 +491,7 @@ export class BoardComponent extends GameComponent {
       this.hero.position = { x: nextPoint.x, y: nextPoint.y };
       this.updateHeroElementPosition();
       this.removeVisitedHighlight(path[i - 1]);
+      this.notifyView();
       await this.wait(HERO_STEP_DURATION_MS);
     }
 
@@ -478,6 +499,7 @@ export class BoardComponent extends GameComponent {
     this.heroElement.style.pointerEvents = "auto";
     this.heroIsMoving = false;
     const last = path[path.length - 1];
+    this.retainedMessageState = GameState.Waiting;
     this.updatePathInfo(`Héroe llegó a (${last.x}, ${last.y}).`);
   }
 
@@ -505,12 +527,35 @@ export class BoardComponent extends GameComponent {
   }
 
   private updatePathInfo(message: string): void {
-    if (!this.pathInfoElement) {
-      this.pathInfoElement = this.querySelector("#path-info") as HTMLElement | null;
+    this.message = message;
+    this.notifyView();
+  }
+
+  private resizeBoard(): void {
+    const wrapper = this.getViewport();
+    const container = this.querySelector<HTMLElement>("#board-container");
+    if (!wrapper || !container || !wrapper.clientWidth || !wrapper.clientHeight) return;
+
+    const centerX = (wrapper.scrollLeft + wrapper.clientWidth / 2) / this.tileSize;
+    const centerY = (wrapper.scrollTop + wrapper.clientHeight / 2) / this.tileSize;
+    this.tileSize = Math.max(
+      MIN_TILE_SIZE,
+      wrapper.clientWidth / VISIBLE_TILES,
+      wrapper.clientHeight / VISIBLE_TILES,
+    );
+    container.style.setProperty("--tile-size", `${this.tileSize}px`);
+    container.style.width = `${this.board.width * this.tileSize}px`;
+    container.style.height = `${this.board.height * this.tileSize}px`;
+    if (this.hasSized) {
+      wrapper.scrollLeft = centerX * this.tileSize - wrapper.clientWidth / 2;
+      wrapper.scrollTop = centerY * this.tileSize - wrapper.clientHeight / 2;
     }
-    if (this.pathInfoElement) {
-      this.pathInfoElement.textContent = message;
-    }
+    this.hasSized = true;
+    this.notifyView();
+  }
+
+  private notifyView(): void {
+    this.dispatchEvent(new Event("adventure-update"));
   }
 
   private findTileElement(x: number, y: number): HTMLElement | null {

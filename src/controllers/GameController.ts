@@ -47,6 +47,21 @@ export class GameController {
     return this.selectedHero?.id === heroId;
   }
 
+  selectHero(hero: Hero): void {
+    if (this.movementPromise) return;
+
+    this.boardComponent?.beginInteraction();
+    this.selectedHero = hero;
+    this.state = GameState.HeroSelected;
+
+    if (this.boardComponent) {
+      this.boardComponent.clearTileSelection();
+      this.boardComponent.clearPath();
+    }
+
+    this.broadcastState();
+  }
+
   click(gameState: GameState, component: GameComponent, payload?: unknown): void {
     if (this.movementPromise) {
       return;
@@ -70,6 +85,7 @@ export class GameController {
       return;
     }
 
+    component.beginInteraction();
     if (!this.selectedHero) {
       component.clearTileSelection();
       component.clearPath();
@@ -120,17 +136,7 @@ export class GameController {
       return;
     }
 
-    const hero = payload.hero;
-
-    this.selectedHero = hero;
-    this.state = GameState.HeroSelected;
-
-    if (this.boardComponent) {
-      this.boardComponent.clearTileSelection();
-      this.boardComponent.clearPath();
-    }
-
-    this.broadcastState();
+    this.selectHero(payload.hero);
   }
 
   private broadcastState(): void {

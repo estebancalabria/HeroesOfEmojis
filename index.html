@@ -1,66 +1,98 @@
 <!DOCTYPE html>
 <html lang="es">
-
 <head>
   <meta charset="UTF-8" />
-  <title>Emoji Heroes</title>
-  <style>
-    body {
-      background: #20232a;
-      color: #fff;
-      font-family: sans-serif;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      height: 100vh;
-    }
-
-    #board {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, 38px);
-      gap: 0px;
-      background: #181a1f;
-      padding: 4px;
-      border-radius: 8px;
-      box-shadow: 0 0 10px rgba(0, 0, 0, 0.5);
-      cursor: pointer;
-    }
-
-    .tile {
-      width: 38px;
-      height: 38px;
-      display: grid;
-      place-items: center;
-      font-size: 20px;
-      border-radius: 0px;
-      user-select: none;
-      transition: transform 0.1s ease, filter 0.1s ease;
-    }
-
-    .tile:hover {
-      transform: scale(1.1);
-      filter: brightness(1.2);
-      outline: 1px solid rgba(255, 255, 255, 0.4);
-    }
-
-    .board-container {
-      width: 40em;
-      height: 40em;
-    }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Heroes of Emojii</title>
+  <link rel="stylesheet" href="./styles.css" />
 </head>
-
 <body>
-  <div class="board-container">
-    <board-component></board-component>
-  </div>
+  <main class="game-shell" aria-label="Heroes of Emojii">
+    <div class="game-main">
+      <section class="map-frame" aria-label="Mapa de aventuras">
+        <div class="map-corner map-corner--tl" aria-hidden="true">✦</div>
+        <div class="map-corner map-corner--tr" aria-hidden="true">✦</div>
+        <div class="map-corner map-corner--bl" aria-hidden="true">✦</div>
+        <div class="map-corner map-corner--br" aria-hidden="true">✦</div>
+        <board-component></board-component>
+      </section>
 
+      <aside class="sidebar" aria-label="Panel de aventura">
+        <div class="sidebar-heading">
+          <span class="sidebar-heading__ornament" aria-hidden="true">✧</span>
+          <span>HEROES <small>OF</small> EMOJII</span>
+          <span class="sidebar-heading__ornament" aria-hidden="true">✧</span>
+        </div>
 
+        <section class="panel minimap-panel" aria-labelledby="minimap-title">
+          <h2 class="panel-title" id="minimap-title"><span>Mapa del mundo</span></h2>
+          <div class="minimap-frame">
+            <button id="minimap" class="minimap" type="button" aria-label="Navegar por el mapa. Hacé clic o utilizá las flechas del teclado." title="Hacé clic para desplazar el mapa; también podés usar las flechas del teclado">
+              <canvas id="minimap-canvas" aria-hidden="true"></canvas>
+              <span id="minimap-viewport" class="minimap-viewport" aria-hidden="true"></span>
+            </button>
+            <span class="compass compass--north" aria-hidden="true">N</span>
+            <span class="compass compass--south" aria-hidden="true">S</span>
+            <span class="compass compass--west" aria-hidden="true">O</span>
+            <span class="compass compass--east" aria-hidden="true">E</span>
+          </div>
+          <div class="minimap-caption"><span>✦</span> EL REINO <span>✦</span></div>
+        </section>
 
+        <section class="panel roster-panel" aria-labelledby="roster-title">
+          <h2 class="panel-title" id="roster-title"><span>Héroes y castillos</span></h2>
+          <div id="roster-grid" class="roster-grid">
+            <button id="hero-select" class="portrait-button" type="button" aria-pressed="false" title="Seleccionar héroe">
+              <span class="portrait-button__emoji" id="roster-hero-emoji"></span>
+              <span class="portrait-button__name" id="roster-hero-name"></span>
+            </button>
+          </div>
+        </section>
 
-  <div id="board"></div>
-  <!-- 👇 Cargamos solo el módulo compilado -->
+        <section class="panel actions-panel" aria-labelledby="actions-title">
+          <h2 class="panel-title" id="actions-title"><span>Acciones</span></h2>
+          <div class="actions-grid">
+            <button id="action-select-hero" class="action-button" type="button" aria-label="Seleccionar héroe" title="Seleccionar héroe">
+              <span aria-hidden="true">⚔️</span>
+              <small>Héroe</small>
+            </button>
+            <button id="action-center-hero" class="action-button" type="button" aria-label="Centrar mapa en el héroe" title="Centrar mapa en el héroe">
+              <span aria-hidden="true">🎯</span>
+              <small>Centrar</small>
+            </button>
+            <button id="action-center-castle" class="action-button" type="button" aria-label="Centrar mapa en el castillo seleccionado" title="Centrar mapa en el castillo seleccionado">
+              <span aria-hidden="true">🏰</span>
+              <small>Castillo</small>
+            </button>
+          </div>
+        </section>
+
+        <section class="panel hero-panel" aria-labelledby="hero-title">
+          <h2 class="panel-title" id="hero-title"><span>Héroe seleccionado</span></h2>
+          <p id="hero-empty" class="hero-empty">Seleccioná un héroe para ver sus detalles.</p>
+          <div id="hero-details" class="hero-details" hidden>
+            <div class="hero-details__portrait" id="hero-emoji" aria-hidden="true"></div>
+            <div class="hero-details__identity">
+              <strong id="hero-name"></strong>
+              <span>Héroe de aventura</span>
+            </div>
+            <dl class="hero-stats">
+              <div><dt>Posición</dt><dd id="hero-position"></dd></div>
+              <div title="Dato del héroe; el movimiento actual no consume puntos."><dt>Movimiento</dt><dd id="hero-movement"></dd></div>
+            </dl>
+          </div>
+        </section>
+      </aside>
+    </div>
+
+    <footer class="status-bar" aria-label="Estado del juego">
+      <div class="status-message"><span class="status-icon" aria-hidden="true">✦</span><span id="status-message" role="status"></span><span id="status-terrain" class="status-terrain"></span></div>
+      <div class="status-meta">
+        <span class="status-state">Estado: <strong id="status-state"></strong></span>
+        <span class="status-version">Versión: <span id="status-version"></span></span>
+      </div>
+    </footer>
+  </main>
   <script type="module" src="./dist/main.js"></script>
 </body>
-
 </html>

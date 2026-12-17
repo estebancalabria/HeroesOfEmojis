@@ -10,10 +10,12 @@ export function enableDragScroll(wrapper: HTMLElement): void {
     let startY = 0;
     let scrollLeft = 0;
     let scrollTop = 0;
+    let dragMoved = false;
 
     // --- MOUSE ---
     wrapper.addEventListener("mousedown", (e: MouseEvent) => {
         isDragging = true;
+        dragMoved = false;
 
         wrapper.style.cursor = "grabbing";
 
@@ -32,6 +34,9 @@ export function enableDragScroll(wrapper: HTMLElement): void {
         const x = e.pageX - wrapper.offsetLeft;
         const y = e.pageY - wrapper.offsetTop;
 
+        if (Math.abs(x - startX) > 4 || Math.abs(y - startY) > 4) {
+            dragMoved = true;
+        }
         wrapper.scrollLeft = scrollLeft - (x - startX);
         wrapper.scrollTop = scrollTop - (y - startY);
     });
@@ -49,6 +54,7 @@ export function enableDragScroll(wrapper: HTMLElement): void {
     // --- TOUCH ---
     wrapper.addEventListener("touchstart", (e: TouchEvent) => {
         isDragging = true;
+        dragMoved = false;
 
         const touch = e.touches[0];
         if (!touch) return;
@@ -69,6 +75,9 @@ export function enableDragScroll(wrapper: HTMLElement): void {
         const x = touch.pageX - wrapper.offsetLeft;
         const y = touch.pageY - wrapper.offsetTop;
 
+        if (Math.abs(x - startX) > 4 || Math.abs(y - startY) > 4) {
+            dragMoved = true;
+        }
         wrapper.scrollLeft = scrollLeft - (x - startX);
         wrapper.scrollTop = scrollTop - (y - startY);
 
@@ -79,4 +88,11 @@ export function enableDragScroll(wrapper: HTMLElement): void {
         isDragging = false;
         wrapper.style.cursor = "grab";
     });
+
+    wrapper.addEventListener("click", (e: MouseEvent) => {
+        if (!dragMoved) return;
+        dragMoved = false;
+        e.preventDefault();
+        e.stopPropagation();
+    }, true);
 }
